@@ -488,6 +488,34 @@ struct Request {
     total: i64,
     progress: AtomicU64,
     cancelled: AtomicBool,
+    followers: Mutex<Vec<FetchRange>>,
+}
+
+struct FetchRange {
+    key: i64,
+    start: i64,
+    end: i64,
+    cancelled: bool,
+}
+
+impl Request {
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire) && self.followers.lock().unwrap().iter().all(|range| range.cancelled)
+    }
+
+    fn cancel(&self, key: i64) -> bool {
+        let mut matched = key == 0 || key == self.key;
+        if matched {
+            self.cancelled.store(true, Ordering::Release);
+        }
+        for range in self.followers.lock().unwrap().iter_mut() {
+            if key == 0 || key == range.key {
+                range.cancelled = true;
+                matched = true;
+            }
+        }
+        matched
+    }
 }
 struct Work {
     _pin: native::ReaderPin,
@@ -566,15 +594,16 @@ impl Service {
             ProviderVersion: version.as_ptr(),
             ..Default::default()
         };
-        // FULL permits dehydrated placeholders and always completes the whole
-        // file, including ranges beyond the platform's truncated >1GiB request.
+        // Progressively satisfy native reads so Explorer can report progress
+        // while the source is still sending bytes. The provider streams the
+        // whole file and shares that stream across the resulting range requests.
         // PARTIAL population publishes roots first; FETCH_PLACEHOLDERS discovers
         // direct children. OS dehydration is allowed for unpinned, in-sync files.
         // One-shot and detached local content retain PINNED protection.
         let policies = CF_SYNC_POLICIES {
             StructSize: size_of::<CF_SYNC_POLICIES>() as u32,
             Hydration: CF_HYDRATION_POLICY {
-                Primary: CF_HYDRATION_POLICY_FULL,
+                Primary: CF_HYDRATION_POLICY_PROGRESSIVE,
                 Modifier: if api.can_evict_received() {
                     CF_HYDRATION_POLICY_MODIFIER_AUTO_DEHYDRATION_ALLOWED
                 } else {
@@ -986,7 +1015,7 @@ impl Service {
             // fetch timeout. Snapshot first: native calls can race callbacks and
             // disconnect; neither lifecycle nor request locks may span them.
             for (id, request) in requests {
-                if !request.cancelled.load(Ordering::Acquire) {
+                if !request.cancelled() {
                     // SAFETY: these scalar keys came from our connection. If it
                     // disconnected meanwhile, cfapi returns an invalid-key error.
                     let code = unsafe {
@@ -1063,7 +1092,7 @@ impl Service {
             return;
         }
         for request in self.requests.lock().unwrap().values() {
-            request.cancelled.store(true, Ordering::Release);
+            request.cancel(0);
         }
         let key = self.connection.lock().unwrap().take();
         if let Some(key) = key {
@@ -1177,9 +1206,28 @@ unsafe extern "system" fn fetch(info: *const CF_CALLBACK_INFO, params: *const CF
         total: info.FileSize,
         progress: AtomicU64::new(0),
         cancelled: AtomicBool::new(false),
+        followers: Mutex::default(),
     });
     let request_id = service.next.fetch_add(1, Ordering::Relaxed);
-    service.requests.lock().unwrap().insert(request_id, request.clone());
+    {
+        let mut requests = service.requests.lock().unwrap();
+        if let Some(active) = requests.values().find(|active| {
+            active.file_id == request.file_id && active.transfer == request.transfer
+                && active.total == request.total && !active.cancelled()
+        }) {
+            let progress = active.progress.load(Ordering::Acquire) as i64;
+            let mut followers = active.followers.lock().unwrap();
+            followers.retain(|range| !range.cancelled && range.end > progress);
+            followers.push(FetchRange {
+                key: request.key,
+                start: request.start,
+                end: request.end,
+                cancelled: false,
+            });
+            return;
+        }
+        requests.insert(request_id, request.clone());
+    }
     tracing::info!(target: "oink_file_diagnostics", file_stage = 2_u8,
         file_request = request_id, file_index = index, size = info.FileSize,
         bytes = params.RequiredLength, "cloud file fetch received");
@@ -1317,9 +1365,11 @@ unsafe extern "system" fn cancel(info: *const CF_CALLBACK_INFO, _: *const CF_CAL
         .lock()
         .unwrap()
         .iter()
-        .filter(|(_, r)| r.transfer == info.TransferKey && (info.RequestKey == 0 || r.key == info.RequestKey))
+        .filter(|(_, r)| r.transfer == info.TransferKey)
     {
-        request.cancelled.store(true, Ordering::Release);
+        if !request.cancel(info.RequestKey) {
+            continue;
+        }
         tracing::info!(target: "oink_file_diagnostics", file_stage = 3_u8,
             file_request = *id, "cloud file fetch canceled by platform");
         // CANCEL_FETCH_DATA is a notification that the platform has already
@@ -1345,45 +1395,60 @@ impl Work {
             return;
         }
         let key = *self.service.connection.lock().unwrap();
-        if let Some(key) = key {
-            let op = operation(key, self.request.transfer, self.request.key);
+        let result = key.map(|key| {
+            // Data applies to the placeholder, including overlapping reads
+            // that outlive the request which started this stream.
+            let op = operation(key, self.request.transfer, 0);
             let file = self.delivery.file(self.index);
             let mut selected = file.selected.lock().unwrap();
-            if let Err(error) = self.hydrate(&op, &mut selected) {
-                let status = if self.request.cancelled.load(Ordering::Acquire) {
-                    STATUS_CLOUD_FILE_REQUEST_CANCELED
-                } else {
-                    match crate::content::reason(&error) {
-                        crate::model::Unavailable::NoProgress => STATUS_CLOUD_FILE_NETWORK_UNAVAILABLE,
-                        crate::model::Unavailable::Cancelled => STATUS_CLOUD_FILE_REQUEST_CANCELED,
-                        crate::model::Unavailable::Superseded => STATUS_CLOUD_FILE_NOT_IN_SYNC,
-                        _ => STATUS_CLOUD_FILE_UNSUCCESSFUL,
-                    }
-                };
+            (key, self.hydrate(&op, &mut selected))
+        });
+        let followers = {
+            let mut requests = self.service.requests.lock().unwrap();
+            requests.remove(&self.id);
+            std::mem::take(&mut *self.request.followers.lock().unwrap())
+        };
+        if let Some((key, Err(error))) = result {
+            let reason = crate::content::reason(&error);
+            let status = match reason {
+                crate::model::Unavailable::NoProgress => STATUS_CLOUD_FILE_NETWORK_UNAVAILABLE,
+                crate::model::Unavailable::Cancelled => STATUS_CLOUD_FILE_REQUEST_CANCELED,
+                crate::model::Unavailable::Superseded => STATUS_CLOUD_FILE_NOT_IN_SYNC,
+                _ => STATUS_CLOUD_FILE_UNSUCCESSFUL,
+            };
+            let primary = FetchRange {
+                key: self.request.key,
+                start: self.request.start,
+                end: self.request.end,
+                cancelled: self.request.cancelled.load(Ordering::Acquire),
+            };
+            let progress = self.request.progress.load(Ordering::Relaxed);
+            for range in std::iter::once(primary).chain(followers) {
+                let start = range.start.max(progress as i64);
+                if range.cancelled || range.end <= start {
+                    continue;
+                }
                 let _ = transfer(
                     &self.service.api,
-                    &op,
-                    self.request.start,
-                    self.request.end.saturating_sub(self.request.start),
+                    &operation(key, self.request.transfer, range.key),
+                    start,
+                    range.end - start,
                     std::ptr::null(),
                     status,
                     self.trace(),
                 );
-                let _ = self.delivery.fail_received(self.index);
-                if crate::content::reason(&error) == crate::model::Unavailable::NoSuchItem {
-                    self.delivery.source_withdrawn(&self.service, self.index);
-                }
-                tracing::warn!(target: "oink_file_diagnostics", file_stage = 11_u8,
-                    file_request = self.id, file_index = self.index,
-                    file_code = status as u32, file_reason = crate::content::reason(&error) as u8,
-                    bytes = self.request.progress.load(Ordering::Relaxed),
-                    "cloud file hydration failed");
             }
+            let _ = self.delivery.fail_received(self.index);
+            if reason == crate::model::Unavailable::NoSuchItem {
+                self.delivery.source_withdrawn(&self.service, self.index);
+            }
+            tracing::warn!(target: "oink_file_diagnostics", file_stage = 11_u8,
+                file_request = self.id, file_index = self.index, file_code = status as u32,
+                file_reason = reason as u8, bytes = progress, "cloud file hydration failed");
         }
-        self.service.requests.lock().unwrap().remove(&self.id);
     }
     fn hydrate(&self, op: &CF_OPERATION_INFO, selected: &mut (FileMetadata, Option<u64>)) -> io::Result<()> {
-        if self.request.cancelled.load(Ordering::Acquire) {
+        if self.request.cancelled() {
             return Err(unavailable());
         }
         if self.delivery.file(self.index).deleted.load(Ordering::Acquire) {
@@ -1407,7 +1472,7 @@ impl Work {
         if metadata.size > i64::MAX as u64 {
             return Err(crate::content::unavailable(crate::model::Unavailable::InvalidData));
         }
-        if self.request.cancelled.load(Ordering::Acquire) {
+        if self.request.cancelled() {
             return Err(unavailable());
         }
         // Publishing size/timestamps does not select a source version. Binding
@@ -1432,7 +1497,7 @@ impl Work {
             if self.trace().io(63, reader.read(&mut [0u8; 1]))? != 0 {
                 return Err(io::Error::from_raw_os_error(ERROR_INVALID_DATA as i32));
             }
-            if self.request.cancelled.load(Ordering::Acquire)
+            if self.request.cancelled()
                 || self.delivery.file(self.index).deleted.load(Ordering::Acquire)
             {
                 return Err(unavailable());
@@ -1452,7 +1517,7 @@ impl Work {
         let mut buffer = vec![0u8; 64 * 1024];
         let mut offset = 0u64;
         while offset < metadata.size {
-            if self.request.cancelled.load(Ordering::Acquire)
+            if self.request.cancelled()
                 || self.delivery.file(self.index).deleted.load(Ordering::Acquire)
             {
                 return Err(unavailable());
@@ -1464,7 +1529,7 @@ impl Work {
             if offset + count as u64 == metadata.size && self.trace().io(63, reader.read(&mut [0u8; 1]))? != 0 {
                 return Err(io::Error::from_raw_os_error(ERROR_INVALID_DATA as i32));
             }
-            if self.request.cancelled.load(Ordering::Acquire)
+            if self.request.cancelled()
                 || self.delivery.file(self.index).deleted.load(Ordering::Acquire)
             {
                 return Err(unavailable());
@@ -4272,7 +4337,24 @@ mod tests {
             total: 4096,
             progress: AtomicU64::new(0),
             cancelled: AtomicBool::new(false),
+            followers: Mutex::default(),
         })
+    }
+    #[test]
+    fn cancelled_first_read_preserves_another_live_read() {
+        let mut request = pending_request();
+        Arc::get_mut(&mut request).unwrap().key = 1;
+        request.followers.lock().unwrap().push(FetchRange {
+            key: 2,
+            start: 4096,
+            end: 8192,
+            cancelled: false,
+        });
+        assert!(request.cancel(1));
+        assert!(!request.cancelled());
+        assert!(!request.cancel(3));
+        assert!(request.cancel(2));
+        assert!(request.cancelled());
     }
     #[test]
     fn cancel_callback_is_a_notification_without_native_api_reentry() {
