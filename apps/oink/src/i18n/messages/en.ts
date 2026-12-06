@@ -980,6 +980,7 @@ export const en = {
   "需要启用文件提供服务": "Enable File Provider to receive files",
   "启用文件提供服务": "Enable File Provider",
   "请在弹出的 Finder 窗口右上角点击“启用”": "In the Finder window that opens, click Enable in the top-right corner.",
+  "点击“确定”后，Oink 将启用文件提供服务。": "Click OK to enable the Oink file service.",
   "注入原生触摸板事件": "Inject native touchpad events",
   "关闭后，手势改用快捷键映射，双指滚动改用鼠标滚轮": "When off, map gestures to shortcuts and use mouse-wheel scrolling for two-finger scroll",
   "注入原生多指手势": "Inject native multi-finger gestures",

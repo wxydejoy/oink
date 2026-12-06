@@ -518,9 +518,18 @@ pub fn inspect() -> Result<Option<DomainStatus>, ClipboardError> {
     Ok(domains.into_iter().find(|d| d.id == "oink-files"))
 }
 
-/// Open only Oink's hidden root in Finder. The system Enable button is left to the user.
+/// Enable Oink's hidden domain after an explicit user grant.
+///
+/// macOS 14 creates hidden domains with `userEnabled = NO` but exposes no
+/// Finder control that can flip the flag. The helper owns the native domain
+/// enablement so the permission action neither opens a doomed dataless root nor
+/// depends on a system button that may never appear.
 pub fn open_enable() -> Result<(), ClipboardError> {
-    manager(&["open-enable"], Instant::now() + MANAGER_TIMEOUT).map(|_| ())
+    enable_domain_with(|args| manager(args, Instant::now() + MANAGER_TIMEOUT).map(|_| ()))
+}
+
+fn enable_domain_with(run: impl FnOnce(&[&str]) -> Result<(), ClipboardError>) -> Result<(), ClipboardError> {
+    run(&["enable-domain"])
 }
 /// Most recent registration/initialization result, suitable for diagnostics (never contains tokens).
 pub fn diagnostic() -> String {
@@ -2685,6 +2694,17 @@ mod tests {
 
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn explicit_grant_enables_the_domain_without_opening_finder() {
+        let mut commands = Vec::new();
+        enable_domain_with(|args| {
+            commands.extend(args.iter().map(|arg| (*arg).to_owned()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(commands, ["enable-domain"]);
+    }
 
     #[test]
     fn source_preparation_failure_does_not_disable_a_healthy_provider() {

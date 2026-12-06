@@ -31,7 +31,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); agent.reset(); localStorage.clear(); vi.restoreAllMocks(); });
 
-const TEXT = 'In the Finder window that opens, click Enable in the top-right corner.';
+const TEXT = 'Click OK to enable the Oink file service.';
 async function answer(button: 'OK' | 'Cancel', before = 0) {
   const dialog = await screen.findByRole('dialog', { name: 'Enable File Provider' });
   expect(within(dialog).getByText(TEXT)).toBeTruthy();
@@ -99,7 +99,7 @@ describe('File Provider explainer', () => {
     expect(enable).toHaveBeenCalledTimes(calls + 1);
   });
 
-  it.each([['OK', 1], ['Cancel', 0]] as const)('asks once before onboarding opens Finder; %s', async (choice, calls) => {
+  it.each([['OK', 1], ['Cancel', 0]] as const)('asks once before onboarding enables the domain; %s', async (choice, calls) => {
     agent.adopt('overview', { this_device: { id: 'self', fingerprint: '0000' }, alerts: [], onboarding_done: false,
       pause: { paused: false, scope: 'local', revision: 1, author: null, author_name: null, emergency: false, capture_detached: false, settling: false } } as unknown as Overview);
     render(<App/>);

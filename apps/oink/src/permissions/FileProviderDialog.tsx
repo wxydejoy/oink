@@ -6,10 +6,10 @@ import { tr } from '../i18n';
 const contained = { contained: true } as Partial<DialogProps>;
 
 /**
- * Enabling the File Provider happens in a Finder window the user may not expect,
- * with the Enable button in its top-right corner. App's grant path for `files`
- * asks first: `ask()` resolves true on OK and false on Cancel/close, and only OK
- * goes on to open Finder. Settings and onboarding share this one step.
+ * Enabling the File Provider is an explicit user grant. The native helper flips
+ * the hidden domain's enabled flag; macOS 14 does not expose a Finder control
+ * for it. `ask()` resolves true on OK and false on Cancel/close, and only OK
+ * goes on to enable the domain. Settings and onboarding share this one step.
  */
 export function useFileProviderExplainer() {
   const [open, setOpen] = useState(false);
@@ -23,7 +23,7 @@ export function useFileProviderExplainer() {
 
 export function FileProviderDialog({ open, onAnswer, container }: { open: boolean; onAnswer: (ok: boolean) => void; container: HTMLElement | null }) {
   return <Dialog {...contained} open={open} onOpenChange={o => { if (!o) onAnswer(false); }} container={container} size={360}
-    title={tr('启用文件提供服务')} description={tr('请在弹出的 Finder 窗口右上角点击“启用”')}
+    title={tr('启用文件提供服务')} description={tr('点击“确定”后，Oink 将启用文件提供服务。')}
     actions={<>
       <Button onClick={() => onAnswer(false)}>{tr('取消')}</Button>
       <Button variant="accent" onClick={() => onAnswer(true)}>{tr('确定')}</Button>

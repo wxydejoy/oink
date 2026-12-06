@@ -3,6 +3,13 @@ import FileProvider
 import AppKit
 import Darwin
 
+// Implemented in DomainEnable.m. Keeping the private API behind a C symbol
+// lets the helper fail clearly if Apple changes or removes it.
+@_silgen_name("OinkFPEnableDomain")
+private func oinkFPEnableDomain(_ providerIdentifier: NSString,
+                                _ domainIdentifier: NSString,
+                                _ error: UnsafeMutablePointer<NSError?>) -> Bool
+
 private var nativeWatchdog: DispatchSourceTimer?
 
 @main struct Manager {
@@ -141,7 +148,7 @@ private var nativeWatchdog: DispatchSourceTimer?
                     try await finishProviderUpgrade(ProviderUpgrade(group: try appGroupContainer()), domain: domains.first)
                 }
                 if command == "container" { print(try container().path); exit(0) }
-                if !domains.contains(where: { $0.identifier == id }) && (command == "publish" || command == "initialize" || command == "open-enable") {
+                if !domains.contains(where: { $0.identifier == id }) && (command == "publish" || command == "initialize" || command == "open-enable" || command == "enable-domain") {
                     let domain = NSFileProviderDomain(identifier: id, displayName: providerDisplayName)
                     domain.isHidden = true
                     try await NSFileProviderManager.add(domain)
@@ -212,8 +219,31 @@ private var nativeWatchdog: DispatchSourceTimer?
                 guard let domain = domains.first(where: { $0.identifier == id }) else {
                     fputs("Oink file extension is not registered\n", stderr); exit(4)
                 }
-                // Opening the root is the user-facing enablement flow even for a hidden,
-                // disabled domain. This does not change userEnabled or the hidden flag.
+                // macOS 14 creates hidden domains disabled and shows no Finder control
+                // to enable them. An explicit grant goes through this command instead of
+                // opening the dataless root and waiting for an extension that cannot run.
+                if command == "enable-domain" {
+                    guard CommandLine.arguments.count == 2 else { throw CocoaError(.fileReadInvalidFileName) }
+                    guard let domain = domains.first(where: { $0.identifier == id }) else {
+                        fputs("Oink file extension is not registered\n", stderr); exit(4)
+                    }
+                    if !domain.userEnabled {
+                        var nativeError: NSError?
+                        guard oinkFPEnableDomain(providerLogSubsystem as NSString, id as NSString, &nativeError) else {
+                            throw nativeError ?? NSError(domain: "OinkFileProvider", code: 2,
+                                userInfo: [NSLocalizedDescriptionKey: "File Provider domain enablement failed"])
+                        }
+                        let refreshed = try await NSFileProviderManager.domains()
+                        guard refreshed.first(where: { $0.identifier == id })?.userEnabled == true else {
+                            throw NSError(domain: "OinkFileProvider", code: 2,
+                                userInfo: [NSLocalizedDescriptionKey: "File Provider domain did not become enabled"])
+                        }
+                    }
+                    print("enabled")
+                    exit(0)
+                }
+                // Opening the root is kept as a fallback for systems that expose the
+                // system Enable control in Finder. It never changes userEnabled itself.
                 if command == "open-enable" {
                     guard domain.isHidden, let manager = NSFileProviderManager(for: domain) else {
                         throw NSError(domain: "OinkFileProvider", code: 2, userInfo: [NSLocalizedDescriptionKey: "Oink hidden file domain is unavailable"])

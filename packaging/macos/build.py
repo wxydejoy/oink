@@ -233,6 +233,8 @@ def main():
                   '-target', f'{native_arch}-apple-macos{I["macos_minimum"]}', '-parse-as-library', '-D', 'OINK_RELEASE']
         run('xcrun', 'clang', '-O2', '-g', f'-ffile-prefix-map={ROOT}=oink', '-std=c11', '-target', f'{native_arch}-apple-macos{I["macos_minimum"]}',
             '-c', ROOT / 'apps/file-provider/CrashCapture.c', '-o', tmp / 'crash-capture.o')
+        run('xcrun', 'clang', '-O2', '-g', f'-ffile-prefix-map={ROOT}=oink', '-fobjc-arc', '-target', f'{native_arch}-apple-macos{I["macos_minimum"]}',
+            '-c', ROOT / 'apps/file-provider/DomainEnable.m', '-o', tmp / 'domain-enable.o')
         compile_finder_extension(common, finder / 'Contents/MacOS/OinkFinderSync')
         compile_paste_helper(common, paste_helper / 'Contents/MacOS/OinkPaste')
         compile_provider_extension(common, generated, tmp / 'crash-capture.o',
@@ -240,7 +242,8 @@ def main():
         run(*common, '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__info_plist',
             '-Xlinker', tmp / 'manager.plist', generated, ROOT / 'apps/file-provider/Shared.swift',
             ROOT / 'apps/file-provider/Upgrade.swift', ROOT / 'apps/file-provider/ContainerCleanup.swift', ROOT / 'apps/file-provider/Uninstall.swift',
-            ROOT / 'apps/file-provider/NativeReceived.swift', ROOT / 'apps/file-provider/Manager.swift', '-o', mac / b['file_provider_manager'])
+            ROOT / 'apps/file-provider/NativeReceived.swift', ROOT / 'apps/file-provider/Manager.swift',
+            tmp / 'domain-enable.o', '-o', mac / b['file_provider_manager'])
         report = write_manifest(resources / 'report-manifest.json', a.source_tree_sha256, a.version, a.build,
                                 [('agent', mac / b['backend']), ('agent', mac / b['agent']),
                                  ('ui_rust', helper / 'Contents/MacOS' / b['ui']),

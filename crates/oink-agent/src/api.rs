@@ -2124,7 +2124,7 @@ pub trait AgentApi: Send + Sync {
     fn cancel_clipboard_files(&self) -> ApiResult<()>;
     /// Cached status; subscribing clients should also query once on connection/reconnection.
     fn file_provider_status(&self) -> ApiResult<FileProviderStatus>;
-    /// Queue opening the hidden Oink root in Finder, never click the system Enable button.
+    /// Queue explicit enablement of Oink's hidden File Provider domain.
     fn open_file_provider_enable(&self) -> ApiResult<()>;
     fn file_provider_placeholder_pool(&self) -> ApiResult<FileProviderPlaceholderStatus>;
     fn set_file_provider_placeholder_pool(&self, _enabled: bool) -> ApiResult<()>;
