@@ -10,6 +10,35 @@ SPEC.loader.exec_module(S)
 
 
 class MacSigning(unittest.TestCase):
+    def test_development_signer_requires_explicit_fingerprint_and_certificate_team(self):
+        fingerprint = 'F' * 40
+        identity = subprocess.CompletedProcess([], 0,
+            f'  1) {fingerprint} "Apple Development: fixture (PERSONALID)"', '')
+        with patch.object(S, 'private_run', return_value=identity), \
+                patch.object(S, 'development_certificate_team', return_value='K46GEEFX7E'):
+            self.assertEqual(S.select_identity('K46GEEFX7E', fingerprint, local_development=True), fingerprint)
+            with self.assertRaises(ValueError):
+                S.select_identity('K46GEEFX7E', local_development=True)
+            with self.assertRaisesRegex(RuntimeError, 'Team ID mismatch'):
+                S.select_identity('OTHERTEAM1', fingerprint, local_development=True)
+            with self.assertRaises(RuntimeError):
+                S.select_identity('K46GEEFX7E', fingerprint)
+
+    def test_development_verification_requires_signed_hardened_timestamped_binary(self):
+        details = ('Authority=Apple Development: fixture\nTeamIdentifier=K46GEEFX7E\n'
+                   'Timestamp=fixture\nflags=runtime\n')
+        for mutation in ('', 'Authority=Apple Development:', 'TeamIdentifier=K46GEEFX7E', 'Timestamp=', 'runtime'):
+            result = details.replace(mutation, '') if mutation else details
+            with self.subTest(missing=mutation), patch.object(S, 'private_run',
+                    return_value=subprocess.CompletedProcess([], 0, '', result)):
+                if mutation:
+                    with self.assertRaises(RuntimeError):
+                        S.verify_signature(Path('Oink.app'), 'K46GEEFX7E', local_development=True)
+                else:
+                    S.verify_signature(Path('Oink.app'), 'K46GEEFX7E', local_development=True)
+                    with self.assertRaises(RuntimeError):
+                        S.verify_signature(Path('Oink.app'), 'K46GEEFX7E')
+
     def test_published_app_uses_one_gatekeeper_assessment_and_one_team_read(self):
         results = [subprocess.CompletedProcess([],0,'',''),
                    subprocess.CompletedProcess([],0,'','TeamIdentifier=893V37X2CW\n')]

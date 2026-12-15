@@ -78,12 +78,22 @@ def main():
     p.add_argument('--build', type=int, required=True)
     p.add_argument('--source-tree-sha256', required=True)
     p.add_argument('--signing-fingerprint', default=os.environ.get('MACOS_SIGNING_FINGERPRINT'))
-    p.add_argument('--team', choices=[I['macos']['team_id']], default=I['macos']['team_id'])
+    p.add_argument('--team', default=I['macos']['team_id'])
+    p.add_argument('--local-development', action='store_true',
+                   help='Sign a local build with an explicitly selected Apple Development certificate')
     p.add_argument('--notary-profile', default=os.environ.get('NOTARY_PROFILE'))
     p.add_argument('--notary-timeout', type=int, default=300)
     p.add_argument('--notary-keychain', type=Path, help='Optional non-default keychain containing the notary profile')
     p.add_argument('--tool-cache', type=Path, required=True, help='Pinned packaging tools (dmgbuild)')
     a = p.parse_args()
+    if a.local_development:
+        if a.notary_profile or a.notary_keychain:
+            p.error('Local development packages cannot be notarized')
+        if not re.fullmatch(r'[A-Z0-9]{10}', a.team):
+            p.error('Local development signing requires a valid Team ID')
+        I['macos']['team_id'] = a.team
+    elif a.team != I['macos']['team_id']:
+        p.error('Production packages must use the configured Team ID')
     native_arch = 'x86_64' if a.arch == 'x64' else 'arm64'
     if not re.fullmatch(r'[0-9a-f]{64}', a.source_tree_sha256) or not 1 <= a.build < 2**31:
         p.error('source tree SHA256 and positive build required')
@@ -97,7 +107,8 @@ def main():
     if trust['mac']['enabled'] and not trust['mac']['public_key']:
         p.error('enabled Mac updates require the compiled Mac update public key')
     a.update_public_key = trust['mac']['public_key']
-    a.identity = select_identity(a.team, a.signing_fingerprint)
+    a.identity = (select_identity(a.team, a.signing_fingerprint, local_development=True)
+                  if a.local_development else select_identity(a.team, a.signing_fingerprint))
     provenance = verify(a.binaries, a.source_tree_sha256, a.version, ('aarch64-apple-darwin' if a.arch == 'arm64' else 'x86_64-apple-darwin'), a.build, a.source_commit)
     if a.update_public_key:
         try:
@@ -281,9 +292,12 @@ def main():
                                                          'images': symbol_records}, indent=2) + '\n')
         record = dict(schema=1, product=I['name'], version=a.version, source_commit=a.source_commit, build=a.build, provenance='source-tree', source_tree_sha256=a.source_tree_sha256,
                       architecture=a.arch, minimum_os=I['macos_minimum'], protocol_baseline=1,
-                      signing='developer-id', notarization='see detached release record',
+                      signing='apple-development' if a.local_development else 'developer-id',
+                      notarization='not-submitted' if a.local_development else 'see detached release record',
                       update_policy='feed-v2' if trust['mac']['enabled'] else 'manual-only')
         # The v1 appcast ZIP below is signed with the same key for <=0.3.5 clients.
+        if a.local_development:
+            record['notarized'] = False
         record['sparkle'] = dict(included=False, public_key_configured=bool(a.update_public_key))
         (resources / I['metadata_file']).write_text(json.dumps(record, indent=2) + '\n')
         record['report_manifest'] = report
@@ -309,7 +323,8 @@ def main():
             sign(mac / b['crash_collector'], I['bundle_id'] + '.crash-collector')
             sign(app, I['bundle_id'], tmp / 'host.plist')
             from content import verify_app
-            record['components'] = verify_app(app, I, native_arch)
+            record['components'] = (verify_app(app, I, native_arch, local_development=True)
+                                    if a.local_development else verify_app(app, I, native_arch))
             run('node', ROOT / 'build-support/check-package-licenses.mjs', app, 'macos-' + a.arch, cwd=ROOT)
             # Exercise the shipping signature, hardened runtime and embedded loader
             # before notarization. Private smoke state never contacts the user host.

@@ -1,5 +1,7 @@
 """Developer ID selection and notarization with no certificate subject output."""
 from contextlib import contextmanager
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -38,26 +40,49 @@ def private_run(*args, check=True, timeout=None):
     return result
 
 
-def select_identity(team, fingerprint=None):
+def development_certificate_team(fingerprint):
+    certificates = private_run('security', 'find-certificate', '-a', '-p').stdout
+    for certificate in re.findall(r'-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----', certificates, re.DOTALL):
+        der = base64.b64decode(certificate)
+        if hashlib.sha1(der).hexdigest().upper() != fingerprint.upper():
+            continue
+        result = subprocess.run(['openssl', 'x509', '-inform', 'DER', '-noout', '-subject',
+                                 '-nameopt', 'RFC2253'], input=der, capture_output=True, check=True)
+        match = re.search(r'(?:^|,)OU=([A-Z0-9]{10})(?:,|$)', result.stdout.decode())
+        if match:
+            return match.group(1)
+    raise RuntimeError('Cannot verify the development certificate Team ID')
+
+
+def select_identity(team, fingerprint=None, *, local_development=False):
     if fingerprint and not re.fullmatch('[0-9A-Fa-f]{40}', fingerprint):
         raise ValueError('signing fingerprint must be a SHA1 certificate fingerprint')
+    if local_development and not fingerprint:
+        raise ValueError('Local development signing requires an explicit certificate fingerprint')
     identities = private_run('security', 'find-identity', '-v', '-p', 'codesigning').stdout
     matches = []
     for sha, subject in re.findall(r'\b([A-Fa-f0-9]{40})\s+"([^"]+)"', identities):
-        if subject.startswith('Developer ID Application:') and subject.endswith(f'({team})'):
+        allowed = (subject.startswith('Apple Development:') and local_development
+                   or subject.startswith('Developer ID Application:') and not local_development
+                   and subject.endswith(f'({team})'))
+        if allowed:
             if fingerprint is None or sha.upper() == fingerprint.upper():
                 matches.append(sha.upper())
     if len(matches) != 1:
-        raise RuntimeError('Expected one existing Developer ID Application certificate for the configured Team ID; select its fingerprint explicitly if needed')
+        kind = 'Apple Development' if local_development else 'Developer ID Application'
+        raise RuntimeError(f'Expected one existing {kind} certificate for the configured Team ID; select its fingerprint explicitly if needed')
+    if local_development and development_certificate_team(matches[0]) != team:
+        raise RuntimeError('Development certificate Team ID mismatch')
     return matches[0]
 
 
-def verify_signature(path, team):
+def verify_signature(path, team, *, local_development=False):
     private_run('codesign', '--verify', '--strict', '--deep', path)
     details = private_run('codesign', '-dvv', path).stderr
-    if ('Authority=Developer ID Application:' not in details or f'TeamIdentifier={team}' not in details
+    authority = 'Apple Development:' if local_development else 'Developer ID Application:'
+    if ('Authority=' + authority not in details or f'TeamIdentifier={team}' not in details
             or 'Timestamp=' not in details or 'runtime' not in details):
-        raise RuntimeError('Developer ID, hardened runtime, Team ID and secure timestamp verification failed')
+        raise RuntimeError('Certificate authority, hardened runtime, Team ID and secure timestamp verification failed')
 
 
 def verify_published_app(app, team):

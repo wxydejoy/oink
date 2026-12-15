@@ -11,7 +11,7 @@ from macos_imports import verify_imports
 from versioning import release_version, macos_version_fields
 
 
-def verify_microphone(app, source_tree_sha256, team_id):
+def verify_microphone(app, source_tree_sha256, team_id, *, local_development=False):
     plugin = app / 'Contents/Resources/AudioPlugin/OinkMicrophone.driver'
     plugin_info = plistlib.loads((plugin / 'Contents/Info.plist').read_bytes())
     if (plugin_info.get('CFBundleIdentifier') != 'com.hachiwii.oink.microphone.driver'
@@ -19,7 +19,10 @@ def verify_microphone(app, source_tree_sha256, team_id):
             or plugin_info.get('OinkGitSHA') != source_tree_sha256
             or not re.fullmatch(r'[a-f0-9]{64}', plugin_info.get('OinkPluginVersion', ''))):
         raise RuntimeError('Virtual microphone identity/provenance mismatch')
-    verify_signature(plugin, team_id)
+    if local_development:
+        verify_signature(plugin, team_id, local_development=True)
+    else:
+        verify_signature(plugin, team_id)
     if not (app / 'Contents/Resources/AudioPlugin/install.sh').is_file():
         raise RuntimeError('Virtual microphone installer missing')
 
@@ -79,7 +82,7 @@ def verify_manager_signing_identity(details, backend_id):
         raise RuntimeError('File Provider manager must not share backend Keychain signing identity')
 
 
-def verify_app(app, identity, architecture='arm64'):
+def verify_app(app, identity, architecture='arm64', *, local_development=False):
     verify_imports([app], identity['macos_minimum'])
     if any(app.rglob('*.dSYM')) or any(app.rglob('*.pdb')) or any(app.rglob('*.map')):
         raise RuntimeError('Private symbols must not be embedded in the Mac app')
@@ -118,6 +121,8 @@ def verify_app(app, identity, architecture='arm64'):
                     paste_helper=paste / 'Contents/MacOS/OinkPaste')
     components = []
     for role, binary in binaries.items():
+        if local_development:
+            verify_signature(binary, mac['team_id'], local_development=True)
         signed = private_run('codesign', '-d', '--entitlements', ':-', binary)
         entitlements = plistlib.loads(signed.stdout.encode()) if signed.stdout.strip() else {}
         verify_component_groups(role, entitlements, group)
@@ -170,6 +175,12 @@ def verify_app(app, identity, architecture='arm64'):
         raise RuntimeError('Mac crash report manifest differs from shipped images')
     if (app / 'Contents/Frameworks').exists():
         raise RuntimeError('Mac app must not embed frameworks (Sparkle was removed)')
-    verify_microphone(app, metadata['source_tree_sha256'], mac['team_id'])
-    verify_signature(app, mac['team_id'])
+    if local_development:
+        if metadata.get('signing') != 'apple-development' or metadata.get('notarized') is not False:
+            raise RuntimeError('Local development signing metadata mismatch')
+        verify_microphone(app, metadata['source_tree_sha256'], mac['team_id'], local_development=True)
+        verify_signature(app, mac['team_id'], local_development=True)
+    else:
+        verify_microphone(app, metadata['source_tree_sha256'], mac['team_id'])
+        verify_signature(app, mac['team_id'])
     return components

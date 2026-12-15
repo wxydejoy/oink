@@ -32,6 +32,8 @@ def main():
     p.add_argument('--source-inventory', type=Path,
                    help='Portable source modes for an archive without a Git index')
     p.add_argument('--tool-cache', type=Path, default=Path.home() / '.cache/oink-build')
+    p.add_argument('--local-development', action='store_true', help='Mac only: sign with an existing Apple Development certificate')
+    p.add_argument('--team', default=IDENTITY['macos']['team_id'], help='Mac signing Team ID; custom teams require --local-development')
     p.add_argument('--signing-fingerprint', default=os.environ.get('MACOS_SIGNING_FINGERPRINT'), help='Optional SHA1 of an existing Developer ID certificate')
     p.add_argument('--notary-profile', default=os.environ.get('NOTARY_PROFILE'))
     p.add_argument('--notary-keychain', type=Path)
@@ -39,6 +41,12 @@ def main():
     p.add_argument('--windows-update-test-fail-health', action='store_true', help='TEST ONLY: withhold candidate health proof for rollback qualification')
     p.add_argument('--run-native-tests', action='store_true', help='Run Windows C++/PowerShell tests explicitly')
     a = p.parse_args()
+    if a.local_development and a.platform != 'macos':
+        p.error('local development signing is available only for Mac packages')
+    if a.local_development and (a.notary_profile or a.notary_keychain):
+        p.error('local development packages cannot be notarized')
+    if not a.local_development and a.team != IDENTITY['macos']['team_id']:
+        p.error('custom signing teams require --local-development')
     if a.windows_update_test_fail_health and not a.windows_update_test_feed:
         p.error('test health failure requires a test feed')
     from update_qualification import origin as test_origin
@@ -86,7 +94,8 @@ def main():
     if macos:
         sys.path.insert(0, str(ROOT / 'packaging/macos'))
         from signing import select_identity
-        a.signing_fingerprint = select_identity('893V37X2CW', a.signing_fingerprint)
+        a.signing_fingerprint = (select_identity(a.team, a.signing_fingerprint, local_development=True)
+                                 if a.local_development else select_identity(a.team, a.signing_fingerprint))
     target = ('aarch64-apple-darwin' if a.arch == 'arm64' else 'x86_64-apple-darwin') if macos else 'x86_64-pc-windows-msvc'
     common = ['--build', str(a.build), '--source-tree-sha256', tree]
     if commit:
@@ -102,6 +111,8 @@ def main():
     command = [sys.executable, str(ROOT / 'packaging' / a.platform / 'build.py'),
                '--binaries', str(binaries), '--output', str(output), '--update-notes-file', str(notes_file), *common]
     if macos:
+        if a.local_development:
+            command += ['--local-development', '--team', a.team]
         command += ['--arch', a.arch, '--tool-cache', str(a.tool_cache), '--notary-timeout', str(a.notary_timeout)]
         for flag, value in [('--signing-fingerprint', a.signing_fingerprint),
                             ('--notary-profile', a.notary_profile), ('--notary-keychain', a.notary_keychain)]:
