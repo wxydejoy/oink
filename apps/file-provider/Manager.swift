@@ -34,6 +34,10 @@ private var nativeWatchdog: DispatchSourceTimer?
         } }
         Task {
             do {
+                if command == "check-app-group" {
+                    _ = try appGroupContainer()
+                    print("available"); exit(0)
+                }
                 if command == "stop-uninstall-workers" {
                     guard CommandLine.arguments.count == 3, let uiPID = pid_t(CommandLine.arguments[2]), uiPID > 1 else {
                         throw CocoaError(.fileReadInvalidFileName)

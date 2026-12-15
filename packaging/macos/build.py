@@ -41,10 +41,16 @@ def plist(path, value):
     path.write_bytes(plistlib.dumps(value))
 
 
+def provider_app_group():
+    mac = I['macos']
+    return f"{mac['team_id']}.{mac['app_group_suffix']}"
+
+
 def write_swift_identity(path):
     path.write_text('enum ReleaseIdentity {\n' + '\n'.join(
         f'    static let {key} = {json.dumps(value)}' for key, value in {
-            'appGroupKey': I['macos']['app_group_key'], 'domain': I['macos']['file_provider_domain'],
+            'appGroupKey': I['macos']['app_group_key'], 'appGroup': provider_app_group(),
+            'domain': I['macos']['file_provider_domain'],
             'displayName': I['name'], 'subsystem': I['macos']['file_provider_id']}.items()) + '\n}\n')
 
 
@@ -144,7 +150,7 @@ def main():
         CFBundleIconFile='icon.icns', LSMinimumSystemVersion=I['macos_minimum'], LSUIElement=True,
         NSHighResolutionCapable=True, **DECLARATIONS))
     write_localizations(helper)
-    group = a.team + '.' + I['macos']['app_group_suffix']
+    group = provider_app_group()
     info = dict(CFBundleExecutable=b['backend'], CFBundleIdentifier=I['bundle_id'],
                 CFBundleName=I['name'], CFBundleDisplayName=I['name'], CFBundlePackageType='APPL',
                 **macos_version_fields(a.version, a.build), CFBundleIconFile='icon.icns',
@@ -325,6 +331,7 @@ def main():
             from content import verify_app
             record['components'] = (verify_app(app, I, native_arch, local_development=True)
                                     if a.local_development else verify_app(app, I, native_arch))
+            run(mac / b['file_provider_manager'], 'check-app-group')
             run('node', ROOT / 'build-support/check-package-licenses.mjs', app, 'macos-' + a.arch, cwd=ROOT)
             # Exercise the shipping signature, hardened runtime and embedded loader
             # before notarization. Private smoke state never contacts the user host.
