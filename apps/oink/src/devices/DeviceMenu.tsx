@@ -209,8 +209,9 @@ export function SideContextMenu({ devices, screens = [], onHideScreen, onScreens
         const speakerSource = d.speaker.configuredMode === 'source' || d.speaker.mode === 'forwarding';
         const unavailable = (kind: ShareKind) => d.unknown || d.actionability?.[kind] === 'unavailable';
         const leaveItem = <MenuItem icon={LeaveIcon} tone="danger" onSelect={() => onLeave(d.id)}>{leave}</MenuItem>;
+        const editAddress = !self && <MenuItem icon="edit" onSelect={() => onEditAddress(d.id)}>{tr('编辑 IP')}</MenuItem>;
         body = <Fragment key={`${tray ? 'tray' : 'device'}:${d.id}`}>
-          {ro ? <><MenuItem icon={anyHidden ? 'eye' : EyeOffIcon} disabled={screenEditPending} onSelect={() => onScreensHidden(d.id, !anyHidden)}>{anyHidden ? tr('显示全部屏幕') : tr('隐藏全部屏幕')}</MenuItem><MenuItem icon="edit" onSelect={() => onEditAddress(d.id)}>{tr('编辑 IP')}</MenuItem><MenuSeparator/>{leaveItem}</> : <>
+          {ro ? <><MenuItem icon={anyHidden ? 'eye' : EyeOffIcon} disabled={screenEditPending} onSelect={() => onScreensHidden(d.id, !anyHidden)}>{anyHidden ? tr('显示全部屏幕') : tr('隐藏全部屏幕')}</MenuItem>{editAddress}<MenuSeparator/>{leaveItem}</> : <>
             <MenuItem icon={locked ? UnlockIcon : 'lock'} disabled={unavailable('screen')} onSelect={() => onShare(d.id, 'screen', locked ? 'shared' : 'locked')}>{locked ? tr('解锁指针') : tr('锁定指针')}</MenuItem>
             <MenuItem icon={anyHidden ? 'eye' : EyeOffIcon} disabled={unavailable('screen') || screenEditPending} onSelect={() => onScreensHidden(d.id, !anyHidden)}>{anyHidden ? tr('显示全部屏幕') : tr('隐藏全部屏幕')}</MenuItem>
             <MenuSub label={tr('输入设备')} icon={glyph('keyboard')}>
@@ -243,6 +244,7 @@ export function SideContextMenu({ devices, screens = [], onHideScreen, onScreens
             {exit && exit.id !== d.id && <MenuCheckboxItem closeOnSelect disabled={unavailable('speaker')} checked={speakerSource} onCheckedChange={on => onShare(d.id,'speaker',on ? 'forwarding' : 'unused')}>{tr('转发音频到 {0}',exit.name)}</MenuCheckboxItem>}
             {!exit && speakerSource && <MenuItem icon={glyph('speaker')} disabled={unavailable('speaker')} onSelect={() => onShare(d.id,'speaker','unused')}>{tr('停止共享')}</MenuItem>}
             <MenuSeparator/>
+            {editAddress}
             <MenuItem icon={d.paused ? 'play' : PauseIcon} disabled={d.canPause === false} onSelect={() => onPause(d.id,!d.paused)}>{d.paused ? tr('恢复共享') : tr('暂停共享')}</MenuItem>
             {leaveItem}
           </>}

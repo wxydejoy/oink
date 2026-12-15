@@ -500,6 +500,9 @@ impl Owner {
         let blocks = crate::config::records::BlockList::load(&deps.data_dir).ok();
         let presence = crate::config::records::PresenceStore::load(&deps.data_dir).map_err(|e| fail(&e))?;
         let address_book = super::local_records::AddressStore::load(&deps.data_dir).map_err(|e| fail(&e))?;
+        for (peer, address) in address_book.pins() {
+            deps.links.set_fixed_address(peer, Some(address));
+        }
         let cache = super::local_records::FactsCache::load(&deps.data_dir).map_err(|e| fail(&e))?;
         let detached = detached::load(&deps.data_dir.join(detached::DETACHED_FILE)).map_err(|e| fail(&e))?;
         let links = deps.links.clone();
@@ -1898,6 +1901,9 @@ impl Owner {
         }
     }
     fn member_candidates(&self, peer: DeviceId) -> Vec<SocketAddr> {
+        if let Some(address) = self.address_book.pinned(peer) {
+            return vec![address];
+        }
         // Keep successful/manual endpoints first. Facts arrive over authenticated
         // relayed links too, so discovery need not cross a subnet to upgrade one.
         // Cached facts remain address hints only; TLS still verifies the target.

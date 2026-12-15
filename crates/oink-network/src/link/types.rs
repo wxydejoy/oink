@@ -126,6 +126,7 @@ pub enum Disconnect {
     HandshakeTimeout,
     /// C0 was closed by the peer or carried invalid content after ready.
     ControlStreamFailed,
+    AddressPolicyChanged,
     /// A ready link did not attach its input stream pair before its opening deadline.
     InputOpeningTimeout,
 }

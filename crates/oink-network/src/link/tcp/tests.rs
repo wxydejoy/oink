@@ -33,7 +33,7 @@ impl Rig {
                 initiator_boot: boot,
                 random: [n; 16],
             };
-            let (hop, receiver) = N1::new(connection, peer, "127.0.0.1:9".parse().unwrap());
+            let (hop, receiver) = N1::new(connection, peer, "127.0.0.1:9".parse().unwrap(), None);
             view.hops.push(hop);
             receivers.push(receiver);
             view.routes.push(Route {

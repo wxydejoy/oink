@@ -203,6 +203,15 @@ impl Core {
         );
         trace.connection(super::super::diagnostics::hex(&binding.hop.connection_id.random));
         trace.operation(super::super::diagnostics::hex(&request.request));
+        let view = self.network.hub.view.load();
+        let hop = view.hops.iter().find(|hop| hop.connection == binding.hop.connection_id);
+        anyhow::ensure!(
+            hop.is_some_and(|hop| hop
+                .fixed_ip
+                .is_none_or(|ip| socket.peer_addr().is_ok_and(|addr| addr.ip() == ip))),
+            "TCP source differs from authorized peer address"
+        );
+        drop(view);
         let key = PoolKey {
             peer,
             connection: binding.hop.connection_id,

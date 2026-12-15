@@ -2631,5 +2631,67 @@ async fn api_link_address_is_the_selected_connection_not_an_advertised_endpoint_
     shutdown(vec![a, b]).await;
 }
 
+#[test]
+fn fixed_peer_address_survives_restart_without_alternate_connection() {
+    common::watchdog::run(
+        module_path!(),
+        "fixed_peer_address_survives_restart_without_alternate_connection",
+        Some(2),
+        fixed_peer_address_scenario(),
+    );
+}
+
+async fn fixed_peer_address_scenario() {
+    let root = tempfile::tempdir().unwrap();
+    let a = start(root.path(), "pin-a").await;
+    let b = start(root.path(), "pin-b").await;
+    common::pair(&a.node, &b.node).await;
+    let peer = b.node.id();
+    let port = b.node.network_info().unwrap().port;
+    let unreachable = format!("127.0.0.2:{port}");
+    let pin = unreachable.clone();
+    api(&a.node, move |node| {
+        node.set_member_connection_address(peer.into(), Some(pin))
+    })
+    .await
+    .unwrap();
+    wait_for("original link is retired", 5., || path_to(&a.node, &b.node).is_none()).await;
+
+    a.node.shutdown().await;
+    let a = restart(root.path(), &a).await;
+    assert_eq!(
+        a.node.member_connection_address(peer.into()).unwrap(),
+        Some(unreachable)
+    );
+
+    // The other device remains on automatic addressing and keeps advertising
+    // and dialing the valid loopback address. Neither direction may use it.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        assert!(a.node.links().unwrap().links().by_peer(peer).is_none());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let valid = format!("127.0.0.1:{port}");
+    let pin = valid.clone();
+    api(&a.node, move |node| {
+        node.set_member_connection_address(peer.into(), Some(pin))
+    })
+    .await
+    .unwrap();
+    common::active(&[&a.node, &b.node]).await;
+    let links = a.node.links().unwrap().links();
+    assert!(links.by_peer(peer).unwrap().remote_address.unwrap().ip().is_loopback());
+
+    api(&a.node, move |node| {
+        node.set_member_connection_address(peer.into(), None)
+    })
+    .await
+    .unwrap();
+    assert_eq!(a.node.member_connection_address(peer.into()).unwrap(), None);
+    common::active(&[&a.node, &b.node]).await;
+    shutdown(vec![a, b]).await;
+}
+
 #[path = "link_scenarios/dnd.rs"]
 mod dnd;

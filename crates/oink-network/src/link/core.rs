@@ -151,6 +151,7 @@ pub(super) struct Core {
     candidates: HashMap<ConnectionId, Candidate>,
     choices: HashMap<DeviceId, (Boot, u64)>,
     dials: HashMap<DeviceId, Dial>,
+    fixed_addresses: HashMap<DeviceId, SocketAddr>,
     nominations: HashMap<DeviceId, Nomination>,
     pending_relay: Vec<PendingRequest>,
     pub transit: Vec<Transit>,
@@ -218,6 +219,7 @@ impl Core {
             candidates: HashMap::new(),
             choices: HashMap::new(),
             dials: HashMap::new(),
+            fixed_addresses: HashMap::new(),
             nominations: HashMap::new(),
             pending_relay: Vec::new(),
             transit: Vec::new(),
@@ -269,6 +271,30 @@ impl Core {
             self.send(link.hop.connection_id, link.hop.route_tag, message);
         }
     }
+    pub fn fixed_address(&self, peer: DeviceId) -> Option<SocketAddr> {
+        self.fixed_addresses.get(&peer).copied()
+    }
+    pub fn set_fixed_address(&mut self, peer: DeviceId, address: Option<SocketAddr>) -> bool {
+        if self.fixed_address(peer) == address {
+            return false;
+        }
+        match address {
+            Some(address) => {
+                self.fixed_addresses.insert(peer, address);
+            }
+            None => {
+                self.fixed_addresses.remove(&peer);
+            }
+        }
+        if self.dials.remove(&peer).is_some() {
+            self.effects.push_back(Effect::DialFinished(peer));
+        }
+        self.nominations.remove(&peer);
+        if let Some(id) = self.peer_link(peer) {
+            self.lose(id, LinkLost::Local(Disconnect::AddressPolicyChanged));
+        }
+        true
+    }
     pub fn dial(
         &mut self,
         peer: DeviceId,
@@ -277,6 +303,9 @@ impl Core {
         origin: DialOrigin,
         now: Instant,
     ) -> Result<(), DialRefused> {
+        let (addresses, mode) = self
+            .fixed_address(peer)
+            .map_or((addresses, mode), |fixed| (vec![fixed], DialMode::DirectOnly));
         let installing = self.peer_link(peer);
         if installing.is_some_and(|id| self.links[&id].installed) {
             return Err(DialRefused::AlreadyLinked);
@@ -766,6 +795,7 @@ impl Core {
                 Disconnect::HandshakeFailed => "handshake_failed",
                 Disconnect::HandshakeTimeout => "handshake_timeout",
                 Disconnect::ControlStreamFailed => "control_stream_failed",
+                Disconnect::AddressPolicyChanged => "address_policy_changed",
                 Disconnect::InputOpeningTimeout => "input_opening_timeout",
             },
         };
@@ -912,6 +942,7 @@ impl Core {
         self.lose(id, LinkLost::ConnectionLost);
     }
     pub fn update_addresses(&mut self, peer: DeviceId, addresses: Vec<SocketAddr>, now: Instant) {
+        let addresses = self.fixed_address(peer).map_or(addresses, |fixed| vec![fixed]);
         // Discovery can learn a direct route while a relay search is still
         // pending. Add only unseen candidates to that attempt; do not discard
         // the hint until failure/backoff or restart its deadline.
@@ -1310,6 +1341,9 @@ impl Core {
             || wire.next_hop_binding.connection_id != connection
             || wire.next_hop_binding.route_tag == 0
         {
+            return;
+        }
+        if wire.reservation.is_some() && self.fixed_address(peer.device_id).is_some() {
             return;
         }
         let valid = if let Some(reservation) = wire.reservation {

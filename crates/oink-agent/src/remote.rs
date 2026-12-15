@@ -528,6 +528,12 @@ impl AgentApi for RemoteApi {
     fn set_member_address(&self, device: DeviceKey, address: String) -> ApiResult<()> {
         self.call(Request::SetMemberAddress { device, address })
     }
+    fn member_connection_address(&self, device: DeviceKey) -> ApiResult<Option<String>> {
+        self.call(Request::MemberConnectionAddress { device })
+    }
+    fn set_member_connection_address(&self, device: DeviceKey, address: Option<String>) -> ApiResult<()> {
+        self.call(Request::SetMemberConnectionAddress { device, address })
+    }
     fn move_device_order(&self, device: DeviceKey, placement: crate::api::DeviceOrderPlacement) -> ApiResult<()> {
         self.call(Request::MoveDeviceOrder { device, placement })
     }

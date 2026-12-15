@@ -261,6 +261,12 @@ impl LinkLayer {
         self.0.send(handle::Command::Addresses(peer, candidates));
     }
 
+    /// Restrict this peer's direct connections to the specified endpoint.
+    /// Changing the policy retires the previous connection and its bulk sockets.
+    pub fn set_fixed_address(&self, peer: DeviceId, address: Option<SocketAddr>) {
+        self.0.send(handle::Command::FixedAddress(peer, address));
+    }
+
     // ---- business modules ---------------------------------------------------------
 
     /// Register a module for stream kinds, once per kind, at start-up before any link

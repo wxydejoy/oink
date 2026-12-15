@@ -25,6 +25,7 @@ pub(super) enum Command {
     Audio(LinkId, Vec<oink_protocol::v1::dto::AudioSupport>),
     Violation(LinkId, oink_protocol::v1::admission::Violation),
     Addresses(DeviceId, Vec<SocketAddr>),
+    FixedAddress(DeviceId, Option<SocketAddr>),
     Register(Vec<StreamKind>, mpsc::UnboundedSender<ModuleEvent>),
     Open {
         id: StreamId,

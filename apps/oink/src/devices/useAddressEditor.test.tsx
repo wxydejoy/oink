@@ -2,8 +2,10 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OinkProvider } from 'oink-ui';
-const {memberAddresses,setMemberAddress}=vi.hoisted(()=>({memberAddresses:vi.fn(),setMemberAddress:vi.fn()}));
-vi.mock('../api/client',()=>({api:{memberAddresses,setMemberAddress}}));
+const {memberAddresses,setMemberAddress,memberConnectionAddress,setMemberConnectionAddress}=vi.hoisted(() => ({
+  memberAddresses:vi.fn(), setMemberAddress:vi.fn(), memberConnectionAddress:vi.fn(), setMemberConnectionAddress:vi.fn(),
+}));
+vi.mock('../api/client',()=>({api:{memberAddresses,setMemberAddress,memberConnectionAddress,setMemberConnectionAddress}}));
 import { ApiFailure, toFailure } from '../api/transport';
 import { useAddressEditor } from './useAddressEditor';
 import { AddressDialog } from './AddressDialog';
@@ -12,9 +14,10 @@ import type { Device } from './types';
 const device:Device={id:'remote',name:'Remote',os:'mac',group:'offline',ip:'',port:47470,latency:null,lastSeen:null,cursor:'unknown',screen:'unknown',mouse:'unknown',keyboard:'unknown',clipboard:'unknown',speaker:{mode:'unknown',volume:0,volumeKnown:false,muted:false},gameMode:null,unknown:true};
 beforeAll(()=>{
   Object.defineProperty(window,'matchMedia',{value:()=>({matches:false,addEventListener(){},removeEventListener(){}})});
+  Element.prototype.animate = vi.fn(() => ({ cancel() {} })) as unknown as typeof Element.prototype.animate;
   vi.stubGlobal('ResizeObserver',class {observe(){} unobserve(){} disconnect(){}});
 });
-beforeEach(()=>{vi.resetAllMocks();setLanguage('en');});
+beforeEach(()=>{vi.resetAllMocks();memberConnectionAddress.mockResolvedValue(null);setLanguage('en');});
 afterEach(cleanup);
 describe('offline address editing',()=>{
   it('reads and saves retained addresses without requiring the peer to be online',async()=>{
@@ -25,7 +28,7 @@ describe('offline address editing',()=>{
     expect(result.current.device).toMatchObject({group:'offline',ip:'192.0.2.4',port:47470});
     expect(result.current.addresses).toHaveLength(2);
     expect(result.current.problem).toBeNull();expect(result.current.pending).toBe(false);
-    render(<OinkProvider defaultMotion="reduced"><AddressDialog {...result.current} container={null} onCancel={result.current.cancel} onConfirm={(d,ip,port)=>{void result.current.save(d,ip,port);}}/></OinkProvider>);
+    render(<OinkProvider defaultMotion="reduced"><AddressDialog {...result.current} container={null} onCancel={result.current.cancel} onConfirm={result.current.save}/></OinkProvider>);
     expect(await screen.findByText(/Device is offline/)).toBeTruthy();
     expect(screen.getByText(/Saved addresses/).textContent).toContain('192.0.2.5:47470');
     // No placeholder text in the IP box.
@@ -33,7 +36,41 @@ describe('offline address editing',()=>{
     fireEvent.change(screen.getByLabelText('IP address'),{target:{value:'192.0.2.9'}});
     await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Confirm'}));});
     expect(setMemberAddress).toHaveBeenCalledWith('remote','192.0.2.9:47470');
+    expect(setMemberConnectionAddress).not.toHaveBeenCalled();
     expect(result.current.device).toBeNull();
+  });
+  it('requires an explicit IP before pinning a device with a retained address', async () => {
+    memberAddresses.mockResolvedValue(['192.0.2.4:47470']);
+    setMemberConnectionAddress.mockResolvedValue(null);
+    const {result}=renderHook(useAddressEditor);
+    await act(()=>result.current.open(device));
+    render(<OinkProvider defaultMotion="reduced"><AddressDialog {...result.current} container={null} onCancel={result.current.cancel} onConfirm={result.current.save}/></OinkProvider>);
+    fireEvent.click(screen.getByRole('switch',{name:'Use only the specified IP'}));
+    fireEvent.click(screen.getByRole('button',{name:'Confirm'}));
+    expect(screen.getByText('Enter an IP address')).toBeTruthy();
+    expect(setMemberConnectionAddress).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('IP address'),{target:{value:'169.254.218.41'}});
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Confirm'}));});
+    expect(setMemberConnectionAddress).toHaveBeenCalledExactlyOnceWith('remote','169.254.218.41:47470');
+    expect(setMemberAddress).not.toHaveBeenCalled();
+  });
+  it('displays a pinned IP and only clears the pin when returning to automatic addresses', async () => {
+    memberAddresses.mockResolvedValue(['192.0.2.4:47470']);
+    memberConnectionAddress.mockResolvedValue('169.254.218.41:47472');
+    setMemberConnectionAddress.mockResolvedValue(null);
+    const {result}=renderHook(useAddressEditor);
+    await act(()=>result.current.open(device));
+    render(<OinkProvider defaultMotion="reduced"><AddressDialog {...result.current} container={null} onCancel={result.current.cancel} onConfirm={result.current.save}/></OinkProvider>);
+    const mode=screen.getByRole<HTMLInputElement>('switch',{name:'Use only the specified IP'});
+    const ip=screen.getByLabelText<HTMLInputElement>('IP address');
+    expect(mode.checked).toBe(true);
+    expect(ip.value).toBe('169.254.218.41');
+    expect(screen.getByLabelText<HTMLInputElement>('Port').value).toBe('47472');
+    fireEvent.click(mode);
+    expect(ip.disabled).toBe(true);
+    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Confirm'}));});
+    expect(setMemberConnectionAddress).toHaveBeenCalledExactlyOnceWith('remote',null);
+    expect(setMemberAddress).not.toHaveBeenCalled();
   });
   it.each([
     ['invalid_address','Enter a valid IPv4 address and port'],
@@ -47,7 +84,7 @@ describe('offline address editing',()=>{
     const {result}=renderHook(useAddressEditor);
     await act(()=>result.current.open(device));
     expect(result.current.problem).toBe(message);expect(result.current.device).not.toBeNull();expect(result.current.pending).toBe(false);
-    await act(()=>result.current.save(device,'192.0.2.4',47470));
+    await act(()=>result.current.save(device,{type:'hint',address:'192.0.2.4:47470'}));
     expect(result.current.problem).toBe(message);expect(result.current.device).not.toBeNull();expect(result.current.pending).toBe(false);
   });
   it('does not label native decoding or command errors as an IPC disconnect',()=>{

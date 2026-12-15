@@ -748,7 +748,7 @@ export function App() {
         <LeaveDialog device={devices.find(d => d.id === leaveId) ?? null} container={winEl} onCancel={() => setLeaveId(null)} onConfirm={() => { const d = devices.find(d => d.id === leaveId); if (d)
             void (d.group === 'self' ? api.leaveGroup() : api.removeMember(d.id)).then(() => setLeaveId(null)).catch(fail); }}/>
       </>}
-      <AddressDialog device={address.device} addresses={address.addresses} container={winEl} pending={address.pending} problem={address.problem} onCancel={address.cancel} onConfirm={(d,ip,port)=>{void address.save(d,ip,port);}}/>
+      <AddressDialog device={address.device} addresses={address.addresses} connectionAddress={address.connectionAddress} container={winEl} pending={address.pending} problem={address.problem} onCancel={address.cancel} onConfirm={(device, change) => { void address.save(device, change); }}/>
       <Confirmer />{winEl && <Toaster container={winEl} position="bottom-right" mobilePosition="bottom-right" max={3} />}
     </div>
   </OinkProvider>;

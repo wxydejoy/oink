@@ -6,10 +6,11 @@ use oink_protocol::v1::{
     self, RawMap, RawValue, dto,
     schema::{WireDto, WireValue},
 };
+use serde_json::Value;
 use std::{
     collections::BTreeSet,
     io::Read,
-    net::{Ipv4Addr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     path::{Path, PathBuf},
 };
 
@@ -20,6 +21,7 @@ const MAX_FACTS_BYTES: usize = 16 * 1024 * 1024;
 
 /// Schema1 JSON: {schema:1,entries:[{device:{algorithm,public_key},ipv4,port}]}.
 /// Newest remembered hints come first. Unknown envelope and entry keys survive.
+/// The optional connection_pins list uses the same entry format, with one entry per peer.
 #[derive(Clone, Debug)]
 pub struct AddressStore {
     path: PathBuf,
@@ -53,6 +55,53 @@ impl AddressStore {
             })
             .collect()
     }
+    pub fn pinned(&self, device: DeviceId) -> Option<SocketAddr> {
+        pin_entries(&self.raw)
+            .expect("validated connection pins")
+            .iter()
+            .find_map(|entry| {
+                let (id, address) = parse_address(entry).expect("validated connection pin");
+                (id == device).then_some(address)
+            })
+    }
+    pub fn pins(&self) -> Vec<(DeviceId, SocketAddr)> {
+        pin_entries(&self.raw)
+            .expect("validated connection pins")
+            .iter()
+            .map(|entry| parse_address(entry).expect("validated connection pin"))
+            .collect()
+    }
+    pub fn set_pin(&mut self, device: DeviceId, address: Option<SocketAddr>) -> Result<(), StoreError> {
+        if self.pinned(device) == address {
+            return Ok(());
+        }
+        let mut candidate = self.raw.clone();
+        let pins = candidate
+            .as_object_mut()
+            .expect("validated address store")
+            .entry("connection_pins")
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .expect("validated connection pins");
+        let index = pins
+            .iter()
+            .position(|entry| parse_address(entry).expect("validated connection pin").0 == device);
+        match address {
+            Some(address) => {
+                let address = validate_pin(address)?;
+                if let Some(index) = index {
+                    pins[index]["ipv4"] = address.ip().to_string().into();
+                    pins[index]["port"] = address.port().into();
+                } else {
+                    pins.push(address_record(device, address));
+                }
+            }
+            None => {
+                pins.remove(index.expect("the existing pin is being cleared"));
+            }
+        }
+        self.persist(candidate)
+    }
     /// The caller has verified the TLS identity or explicitly pinned the member
     /// identity. A failed save does not publish the candidate hint in memory.
     pub fn remember(&mut self, device: DeviceId, address: SocketAddr) -> Result<bool, StoreError> {
@@ -73,11 +122,13 @@ impl AddressStore {
         let entry = match index {
             Some(0) => return Ok(false),
             Some(index) => entries.remove(index),
-            None => {
-                serde_json::json!({"device":{"algorithm":"ed25519","public_key":device.to_hex()},"ipv4":address.ip().to_string(),"port":address.port()})
-            }
+            None => address_record(device, address),
         };
         entries.insert(0, entry);
+        self.persist(candidate)?;
+        Ok(true)
+    }
+    fn persist(&mut self, candidate: Value) -> Result<(), StoreError> {
         let bytes = serde_json::to_vec_pretty(&candidate).map_err(|_| StoreError::Invalid)?;
         if bytes.len() > MAX_ADDRESSES_BYTES {
             return Err(StoreError::LimitExceeded);
@@ -87,13 +138,36 @@ impl AddressStore {
         }
         oink_foundation::storage::atomic_write(&self.path, &bytes)?;
         self.raw = candidate;
-        Ok(true)
+        Ok(())
     }
+}
+fn address_record(device: DeviceId, address: SocketAddrV4) -> Value {
+    serde_json::json!({
+        "device": {"algorithm": "ed25519", "public_key": device.to_hex()},
+        "ipv4": address.ip().to_string(),
+        "port": address.port()
+    })
+}
+fn validate_pin(address: SocketAddr) -> Result<SocketAddrV4, StoreError> {
+    let SocketAddr::V4(address) = address else {
+        return Err(StoreError::UnsupportedValue);
+    };
+    let ip = address.ip();
+    if address.port() == 0 || ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() {
+        return Err(StoreError::Invalid);
+    }
+    Ok(address)
 }
 fn address_entries(raw: &serde_json::Value) -> Result<&Vec<serde_json::Value>, StoreError> {
     raw.get("entries")
         .and_then(serde_json::Value::as_array)
         .ok_or(StoreError::Invalid)
+}
+fn pin_entries(raw: &Value) -> Result<&[Value], StoreError> {
+    match raw.get("connection_pins") {
+        None => Ok(&[]),
+        Some(pins) => pins.as_array().map(Vec::as_slice).ok_or(StoreError::Invalid),
+    }
 }
 fn parse_address(raw: &serde_json::Value) -> Result<(DeviceId, SocketAddr), StoreError> {
     let device = raw.get("device").ok_or(StoreError::Invalid)?;
@@ -136,6 +210,14 @@ fn validate_addresses(raw: &serde_json::Value) -> Result<(), StoreError> {
     let mut seen = BTreeSet::new();
     for entry in address_entries(raw)? {
         if !seen.insert(parse_address(entry)?) {
+            return Err(StoreError::Invalid);
+        }
+    }
+    let mut pinned_devices = BTreeSet::new();
+    for entry in pin_entries(raw)? {
+        let (device, address) = parse_address(entry)?;
+        validate_pin(address)?;
+        if !pinned_devices.insert(device) {
             return Err(StoreError::Invalid);
         }
     }
@@ -485,6 +567,45 @@ mod tests {
         assert!(addresses.remember(peer, b).is_err());
         assert_eq!(addresses.raw, before);
         assert!(addresses.remember(peer, "[::1]:47470".parse().unwrap()).is_err());
+    }
+    #[test]
+    fn connection_pin_survives_address_discovery_and_failed_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = DeviceId([1; 32]);
+        let other = DeviceId([2; 32]);
+        let wired = "169.254.10.20:47470".parse().unwrap();
+        let wireless = "192.0.2.1:47470".parse().unwrap();
+        let mut addresses = AddressStore::load(dir.path()).unwrap();
+        addresses.remember(peer, wireless).unwrap();
+        let mut addresses = AddressStore::load(dir.path()).unwrap();
+        assert!(addresses.pins().is_empty());
+
+        addresses.set_pin(peer, Some(wired)).unwrap();
+        addresses.set_pin(other, Some(wired)).unwrap();
+        addresses.raw["connection_pins"][0]["future"] = true.into();
+        addresses.set_pin(peer, Some(wireless)).unwrap();
+        addresses.set_pin(peer, Some(wired)).unwrap();
+        addresses.remember(peer, wired).unwrap();
+        addresses.remember(peer, wireless).unwrap();
+        let mut addresses = AddressStore::load(dir.path()).unwrap();
+        assert_eq!(addresses.raw["connection_pins"][0]["future"], true);
+        assert_eq!(addresses.candidates(peer), [wireless, wired]);
+        assert_eq!(addresses.pins(), [(peer, wired), (other, wired)]);
+        assert_eq!(addresses.pinned(peer), Some(wired));
+
+        let valid_path = addresses.path.clone();
+        addresses.path = dir.path().join("blocked");
+        std::fs::create_dir(&addresses.path).unwrap();
+        assert!(addresses.set_pin(peer, Some(wireless)).is_err());
+        assert!(addresses.set_pin(peer, None).is_err());
+        assert_eq!(addresses.pinned(peer), Some(wired));
+
+        addresses.path = valid_path;
+        addresses.set_pin(peer, None).unwrap();
+        let loaded = AddressStore::load(dir.path()).unwrap();
+        assert_eq!(loaded.pinned(peer), None);
+        assert_eq!(loaded.pins(), [(other, wired)]);
+        assert_eq!(loaded.candidates(peer), [wireless, wired]);
     }
     #[test]
     fn cached_metadata_preserves_group_separation_and_failed_flush_retry() {

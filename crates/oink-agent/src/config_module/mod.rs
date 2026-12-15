@@ -440,6 +440,12 @@ impl ConfigModule {
     pub fn set_member_address(&self, device: DeviceId, address: String) -> ApiResult<()> {
         self.call(move |owner| owner.set_member_address(device, address))
     }
+    pub fn member_connection_address(&self, device: DeviceId) -> ApiResult<Option<String>> {
+        self.call(move |owner| owner.member_connection_address(device))
+    }
+    pub fn set_member_connection_address(&self, device: DeviceId, address: Option<String>) -> ApiResult<()> {
+        self.call(move |owner| owner.set_member_connection_address(device, address))
+    }
     pub fn refresh_nearby(&self, operation: String) -> ApiResult<api::PairReply<api::Accepted>> {
         self.call(move |owner| owner.refresh_nearby(operation))
     }

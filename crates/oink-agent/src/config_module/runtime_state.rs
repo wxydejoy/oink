@@ -949,15 +949,7 @@ impl Owner {
         if !self.state.roster().contains(device) || device == self.identity.id() {
             return Err(ApiError::NotMember);
         }
-        let address = address.parse::<SocketAddr>().map_err(|_| ApiError::InvalidAddress)?;
-        if !address.is_ipv4()
-            || address.port() == 0
-            || address.ip().is_unspecified()
-            || address.ip().is_multicast()
-            || address.ip() == std::net::Ipv4Addr::BROADCAST
-        {
-            return Err(ApiError::InvalidAddress);
-        }
+        let address = parse_member_address(&address)?;
         self.address_book
             .remember(device, address)
             .map_err(|_| ApiError::PersistenceFailed)?;
@@ -968,8 +960,46 @@ impl Owner {
         self.tick();
         Ok(())
     }
+    pub(crate) fn member_connection_address(&self, device: DeviceId) -> ApiResult<Option<String>> {
+        if !self.state.roster().contains(device) || device == self.identity.id() {
+            return Err(ApiError::NotMember);
+        }
+        Ok(self.address_book.pinned(device).map(|address| address.to_string()))
+    }
+
+    pub(crate) fn set_member_connection_address(&mut self, device: DeviceId, address: Option<String>) -> ApiResult<()> {
+        if !self.state.roster().contains(device) || device == self.identity.id() {
+            return Err(ApiError::NotMember);
+        }
+        let address = address.as_deref().map(parse_member_address).transpose()?;
+        if self.address_book.pinned(device) == address {
+            return Ok(());
+        }
+        self.address_book
+            .set_pin(device, address)
+            .map_err(|_| ApiError::PersistenceFailed)?;
+        self.links.set_fixed_address(device, address);
+        let dial = self.dials.entry(device).or_default();
+        dial.reset(Instant::now());
+        dial.requested = true;
+        Ok(())
+    }
+
     pub(crate) fn router_compiled(&mut self, compiled: crate::diagnostics::layout::RouterCompilation) {
         self.router_compilation = Some(compiled);
         let _ = self.refresh_diagnostics();
     }
+}
+
+fn parse_member_address(value: &str) -> ApiResult<SocketAddr> {
+    let address = value.parse::<SocketAddr>().map_err(|_| ApiError::InvalidAddress)?;
+    if !address.is_ipv4()
+        || address.port() == 0
+        || address.ip().is_unspecified()
+        || address.ip().is_multicast()
+        || address.ip() == std::net::Ipv4Addr::BROADCAST
+    {
+        return Err(ApiError::InvalidAddress);
+    }
+    Ok(address)
 }

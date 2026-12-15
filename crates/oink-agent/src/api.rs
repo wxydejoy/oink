@@ -1913,6 +1913,8 @@ pub trait AgentApi: Send + Sync {
     fn pause_all(&self, request_id: String) -> ApiResult<crate::device_cards::PauseAllAccepted>;
     fn member_addresses(&self, device: DeviceKey) -> ApiResult<Vec<String>>;
     fn set_member_address(&self, device: DeviceKey, address: String) -> ApiResult<()>;
+    fn member_connection_address(&self, device: DeviceKey) -> ApiResult<Option<String>>;
+    fn set_member_connection_address(&self, device: DeviceKey, address: Option<String>) -> ApiResult<()>;
     /// Move one member in the group-wide device list order.
     fn move_device_order(&self, device: DeviceKey, placement: DeviceOrderPlacement) -> ApiResult<()>;
     fn nearby(&self) -> ApiResult<pairing::NearbySnapshot>;
@@ -2249,6 +2251,14 @@ pub enum Request {
         device: DeviceKey,
         address: String,
     },
+    MemberConnectionAddress {
+        device: DeviceKey,
+    },
+    SetMemberConnectionAddress {
+        device: DeviceKey,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        address: Option<String>,
+    },
     MoveDeviceOrder {
         device: DeviceKey,
         placement: DeviceOrderPlacement,
@@ -2515,6 +2525,7 @@ pub enum Reply {
     InvokeDeviceCardAction(crate::device_cards::DeviceControlReply),
     PauseAll(crate::device_cards::PauseAllAccepted),
     MemberAddresses(Vec<String>),
+    MemberConnectionAddress(Option<String>),
     Nearby(pairing::NearbySnapshot),
     RefreshNearby(pairing::PairReply<pairing::Accepted>),
     StartPairing(pairing::PairReply<pairing::Started>),
@@ -2648,6 +2659,10 @@ pub fn dispatch<A: AgentApi + ?Sized>(api: &A, req: Request) -> ApiResult<Reply>
         R::PauseAll { request_id } => api.pause_all(request_id).map(Reply::PauseAll),
         R::MemberAddresses { device } => api.member_addresses(device).map(Reply::MemberAddresses),
         R::SetMemberAddress { device, address } => unit(api.set_member_address(device, address)),
+        R::MemberConnectionAddress { device } => api
+            .member_connection_address(device)
+            .map(Reply::MemberConnectionAddress),
+        R::SetMemberConnectionAddress { device, address } => unit(api.set_member_connection_address(device, address)),
         R::MoveDeviceOrder { device, placement } => unit(api.move_device_order(device, placement)),
         R::Nearby => api.nearby().map(Reply::Nearby),
         R::RefreshNearby { operation_id } => api.refresh_nearby(operation_id).map(Reply::RefreshNearby),
@@ -2870,6 +2885,12 @@ mod tests {
                 device,
                 address: "192.0.2.4:47470".into(),
             },
+            Request::MemberConnectionAddress { device },
+            Request::SetMemberConnectionAddress {
+                device,
+                address: Some("169.254.10.20:47470".into()),
+            },
+            Request::SetMemberConnectionAddress { device, address: None },
             Request::MoveDeviceOrder {
                 device,
                 placement: DeviceOrderPlacement::Above(DeviceKey(DeviceId([3; 32]))),
@@ -2880,6 +2901,20 @@ mod tests {
                 request
             );
         }
+        let missing_address = serde_json::json!({
+            "method": "set_member_connection_address",
+            "params": {"device": device}
+        });
+        assert!(serde_json::from_value::<Request>(missing_address).is_err());
+        assert_eq!(
+            serde_json::to_value(Reply::MemberConnectionAddress(Some("169.254.10.20:47470".into()))).unwrap(),
+            "169.254.10.20:47470"
+        );
+        assert!(
+            serde_json::to_value(Reply::MemberConnectionAddress(None))
+                .unwrap()
+                .is_null()
+        );
     }
 
     #[test]

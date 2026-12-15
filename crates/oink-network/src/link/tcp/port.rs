@@ -81,6 +81,7 @@ pub(crate) struct N1 {
     pub connection: ConnectionId,
     pub neighbor: Boot,
     pub address: SocketAddr,
+    pub fixed_ip: Option<std::net::IpAddr>,
     pub controls: mpsc::Sender<ControlQueued>,
     pub advert: Arc<ArcSwapOption<ControlInfo>>,
     pub input: mpsc::Sender<Delivery>,
@@ -91,6 +92,7 @@ impl N1 {
         connection: ConnectionId,
         neighbor: Boot,
         address: SocketAddr,
+        fixed_ip: Option<std::net::IpAddr>,
     ) -> (Arc<Self>, mpsc::Receiver<ControlQueued>) {
         let (controls, output) = mpsc::channel(64);
         let (input, receiver) = mpsc::channel(64);
@@ -99,6 +101,7 @@ impl N1 {
                 connection,
                 neighbor,
                 address,
+                fixed_ip,
                 controls,
                 advert: Arc::new(ArcSwapOption::empty()),
                 input,

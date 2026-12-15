@@ -1061,6 +1061,18 @@ impl Network {
                 }
             }
             Command::Addresses(peer, addresses) => self.core.update_addresses(peer, addresses, Instant::now()),
+            Command::FixedAddress(peer, address) => {
+                if self.core.set_fixed_address(peer, address) {
+                    let connections: Vec<_> = self
+                        .physical
+                        .iter()
+                        .filter_map(|(uid, p)| (p.peer == peer).then_some(*uid))
+                        .collect();
+                    for uid in connections {
+                        self.remove_physical(uid);
+                    }
+                }
+            }
             Command::Register(kinds, sender) => {
                 for kind in kinds {
                     self.modules.insert(kind, sender.clone());
@@ -1964,6 +1976,7 @@ impl Network {
             .iter()
             .filter(|(_, p)| {
                 p.connection.close_reason().is_some()
+                    || !self.allows_remote_address(p.peer, p.connection.remote_address())
                     || now >= p.deadline && p.id.is_none_or(|id| !self.core.selected_connection_id(id))
             })
             .map(|(uid, _)| *uid)
@@ -2195,6 +2208,14 @@ impl Network {
         }
         progress
     }
+    fn allows_remote_address(&self, peer: DeviceId, address: SocketAddr) -> bool {
+        // An inbound connection uses an ephemeral source port. The configured
+        // port is for outgoing service dials; either direction must match the IP.
+        self.core
+            .fixed_address(peer)
+            .is_none_or(|fixed| fixed.ip() == address.ip())
+    }
+
     fn established(
         &mut self,
         connection: quinn::Connection,
@@ -2209,6 +2230,10 @@ impl Network {
             connection.close(0u32.into(), b"identity rejected");
             return false;
         };
+        if !self.allows_remote_address(peer, connection.remote_address()) {
+            connection.close(0u32.into(), b"peer IP differs from fixed address");
+            return false;
+        }
         #[cfg(any(test, feature = "test-support"))]
         if self.blocked_direct.contains(&peer) {
             connection.close(0u32.into(), b"test direct path unavailable");

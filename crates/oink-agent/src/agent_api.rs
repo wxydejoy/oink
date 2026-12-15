@@ -910,6 +910,12 @@ impl AgentApi for Node {
     fn set_member_address(&self, device: DeviceKey, address: String) -> ApiResult<()> {
         self.link_config()?.set_member_address(device.0, address)
     }
+    fn member_connection_address(&self, device: DeviceKey) -> ApiResult<Option<String>> {
+        self.link_config()?.member_connection_address(device.0)
+    }
+    fn set_member_connection_address(&self, device: DeviceKey, address: Option<String>) -> ApiResult<()> {
+        self.link_config()?.set_member_connection_address(device.0, address)
+    }
     fn move_device_order(&self, device: DeviceKey, placement: crate::api::DeviceOrderPlacement) -> ApiResult<()> {
         use oink_network::device_order::Placement;
         let placement = match placement {

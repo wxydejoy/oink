@@ -22,7 +22,12 @@ impl Network {
         let Some(boot) = self.core.connection_boot(connection) else {
             return;
         };
-        let (hop, receiver) = tcp::N1::new(connection, boot, self.physical[&uid].connection.remote_address());
+        let (hop, receiver) = tcp::N1::new(
+            connection,
+            boot,
+            self.physical[&uid].connection.remote_address(),
+            self.core.fixed_address(boot.device_id).map(|address| address.ip()),
+        );
         let header = StreamHeader {
             route_tag: 0,
             priority: Priority::Normal,
