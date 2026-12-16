@@ -1533,3 +1533,86 @@ async fn remote_desktop_freezes_console_displays_and_first_install_has_no_displa
     }
     stop(&nodes).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mutual_offline_removal_allows_explicit_pairing_again() {
+    let nodes = start(fresh(2)).await;
+    let initial = request(&nodes[0], &nodes[1], [1; 16]).await;
+    let code = accept(&nodes[0], &nodes[1], &initial).await;
+    submit(&nodes[1], &initial, 1, code);
+    complete(&nodes[0], &nodes[1], &initial).await;
+    assert!(until(|| ready(&nodes)).await);
+    let old = nodes[0].group.applied().group;
+    for manual in [false, true] {
+        // 让两端在无法交换撤销记录时各自移除对方，保留上次配对的恢复记录。
+        for node in &nodes {
+            node.group.sleep();
+            node.group.call(|_| Ok(())).unwrap();
+        }
+        assert!(until(|| nodes.iter().all(|node| node.links.links().links.is_empty())).await);
+        nodes[0].group.remove_member(nodes[1].identity.id()).unwrap();
+        nodes[1].group.remove_member(nodes[0].identity.id()).unwrap();
+        for node in &nodes {
+            node.group.wake();
+            node.group.call(|_| Ok(())).unwrap();
+        }
+        let (source, target) = if manual {
+            (&nodes[0], &nodes[1])
+        } else {
+            (&nodes[1], &nodes[0])
+        };
+        let peer = target.identity.id();
+        let address = target.links.local_addr();
+        source
+            .group
+            .edit_layout(
+                Box::new(|layout| layout.settings.gap_travel = !layout.settings.gap_travel),
+                dto::LayoutSource::Manual,
+            )
+            .unwrap();
+        let previous = source.group.applied();
+        let client = [7; 16];
+        let selection = if manual {
+            let found = query(source, target, client).await;
+            // 模拟用户等到撤销通知连接关闭后才点击配对。
+            assert!(until(|| source.links.links().by_peer(peer).is_none()).await);
+            api::PairTarget::PreparedQuery {
+                query_id: found.query_id,
+                generation: found.generation,
+            }
+        } else {
+            source
+                .group
+                .call(move |owner| {
+                    owner.sighting(Sighting {
+                        advert: Advert::local(peer, "peer".into(), old, 1, address.port(), "test".into()),
+                        addrs: vec![address],
+                        source: oink_network::discovery::Source::Manual,
+                    });
+                    Ok(())
+                })
+                .unwrap();
+            api::PairTarget::NearbyDevice { device: peer.into() }
+        };
+        assert!(nodes.iter().all(|n| n.group.applied().group == old));
+        let reply = source.group.start_pairing(client, operation().0, selection).unwrap();
+        let api::PairReply::Value(api::Started::Started { pair_id }) = reply else {
+            panic!("未能开始配对：{reply:?}")
+        };
+        let code = accept(source, target, &pair_id).await;
+        // 接受请求仍不授予共享权限，必须走完验证码校验和签名合并。
+        assert!(nodes.iter().all(|n| n.group.members().members.len() == 1));
+        assert!(!source.links.links().ready(peer));
+        assert_eq!(source.group.applied().layout, previous.layout);
+        assert_eq!(target.group.applied().group, old);
+        submit(target, &pair_id, 1, code);
+        complete(source, target, &pair_id).await;
+        assert!(until(|| ready(&nodes)).await);
+        assert!(
+            nodes
+                .iter()
+                .all(|n| n.group.applied().group == old && n.group.members().members.len() == 2)
+        );
+    }
+    stop(&nodes).await;
+}

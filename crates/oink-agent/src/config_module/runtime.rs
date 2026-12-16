@@ -137,6 +137,8 @@ struct Connecting {
     id: PairId,
     device: DeviceId,
     endpoint: api::PairEndpoint,
+    address: SocketAddr,
+    redial_after: Option<LinkId>,
     revision: u64,
     deadline: Instant,
 }
@@ -850,6 +852,24 @@ impl Owner {
                 {
                     return;
                 }
+                // 旧问候绑定了旧组。等链路层释放旧连接后，再为仍有效的请求重拨一次。
+                if let Some(pending) = self
+                    .connecting
+                    .values_mut()
+                    .find(|c| c.device == peer && c.redial_after == Some(link))
+                {
+                    pending.redial_after = None;
+                    if self.sleeping
+                        || !matches!(
+                            self.links
+                                .dial(peer, vec![pending.address], DialMode::DirectOnly, DialOrigin::Initial),
+                            Ok(()) | Err(oink_network::link::DialRefused::AlreadyLinked)
+                        )
+                    {
+                        self.fail_connecting(peer, dto::PairCode::Unreachable);
+                    }
+                    return;
+                }
                 let dial = self.dials.entry(peer).or_default();
                 dial.last_relayed = matches!(path, LinkPath::Relayed { .. });
                 let now = Instant::now();
@@ -1132,10 +1152,12 @@ impl Owner {
                 if self.state.roster().next_epoch(peer.device_id)? == 1 {
                     return Err(v1::ErrorCode::AuthenticationFailed.into());
                 }
-                // A locally recorded removed member still needs the existing
-                // bounded revocation reply to leave its stale group. This lane
-                // never consumes its state or waits for membership to arrive.
+                // 保留单侧移除时的短暂撤销通知窗口。双方离线互删时，都不会再发成员请求。
                 self.sessions.get_mut(&id).expect("link").deadline = Some(Instant::now() + Duration::from_millis(200));
+                if self.can_pair_after_removal(&self.sessions[&id]) {
+                    self.finish_queries(peer.device_id);
+                    self.start_connecting(peer.device_id);
+                }
                 return Ok(());
             }
             self.finish_queries(peer.device_id);

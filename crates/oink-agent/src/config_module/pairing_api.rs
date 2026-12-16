@@ -446,14 +446,29 @@ impl Owner {
             }
         }
     }
+    pub(super) fn can_pair_after_removal(&self, session: &Link) -> bool {
+        let device = session.peer_boot.device_id;
+        let roster = self.state.roster();
+        let Some(peer) = &session.peer else { return false };
+        session.path == LinkPath::Direct
+            && !session.ready
+            && roster.members().count() == 1
+            && !roster.contains(device)
+            && roster.next_epoch(device).is_ok_and(|epoch| epoch > 1)
+            && peer.anchor().ok() == Some(roster.anchor())
+            && peer.greeting.advert().and_then(|a| a.count()).ok() == Some(1)
+    }
+
     pub(crate) fn finish_queries(&mut self, device: DeviceId) {
         let Some(peer) = self.peer_view(device) else { return };
-        let Some(boot) = self.selected_session(device).map(|(_, session)| session.peer_boot) else {
+        let Some((_, session)) = self.selected_session(device) else {
             return;
         };
+        // 撤销通知连接很快关闭。只保留核验过的设备和地址，点击配对时重新验证身份。
+        let boot = (!self.can_pair_after_removal(session)).then_some(session.peer_boot);
         for (id, query) in &mut self.queries {
-            if query.peer == Some(device) && query.boot.is_none() && !query.released {
-                query.boot = Some(boot);
+            if query.peer == Some(device) && query.deadline.is_some() && !query.released {
+                query.boot = boot;
                 query.deadline = None;
                 let mut view = peer.clone();
                 view.remote = query.address.into();
@@ -639,6 +654,8 @@ impl Owner {
                 id,
                 device,
                 endpoint,
+                address,
+                redial_after: None,
                 revision: self.shared.pairings.load().revision.0 + 1,
                 deadline: Instant::now() + Duration::from_secs(10),
             },
@@ -649,7 +666,7 @@ impl Owner {
         self.remember(operation_key, key, &reply);
         self.publish_pairings();
         self.start_connecting(device);
-        if self.connecting.contains_key(&id) {
+        if self.connecting.get(&id).is_some_and(|c| c.redial_after.is_none()) {
             if prepared.is_some() {
                 // The probe's authenticated C0 can lose network selection in
                 // the same turn that its result is consumed.  The stale
@@ -693,6 +710,31 @@ impl Owner {
         else {
             return;
         };
+        if let Some(id) = self.connecting.values().find(|c| c.device == device).map(|c| c.id)
+            && self.can_pair_after_removal(session)
+        {
+            let pairs = self.pairs.snapshot();
+            if self.connecting.len() != 1
+                || !pairs.requests.is_empty()
+                || pairs
+                    .sessions
+                    .iter()
+                    .any(|s| !matches!(s.phase, pairing::Phase::Completed | pairing::Phase::Ended))
+            {
+                self.fail_connecting(device, dto::PairCode::GroupChanged);
+                return;
+            }
+            // 只有本机主动请求才重建单人组。旧连接不能用于新组的配对证明。
+            if self.begin_independent_group().is_err() {
+                self.fail_connecting(device, dto::PairCode::LocalStorageFailed);
+                return;
+            }
+            if let Some(pending) = self.connecting.get_mut(&id) {
+                pending.redial_after = Some(link);
+            }
+            self.close(link, Disconnect::LeavingGroup);
+            return;
+        }
         let peer = session.peer_boot;
         let greeting = self.sessions[&link].peer.as_ref().expect("greeting").clone();
         for id in self

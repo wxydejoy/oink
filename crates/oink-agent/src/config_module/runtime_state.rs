@@ -10,14 +10,28 @@ impl Owner {
             .map_err(|_| v1::ErrorCode::StateConflict)?;
         Ok(())
     }
-    pub(crate) fn fresh_after_revocation(&mut self) -> ApiResult<()> {
-        let fresh = State::create(
+    fn independent_group(&self) -> ApiResult<State> {
+        State::create(
             &self.identity,
             &self.local.value().name().map_err(internal)?.0,
             &self.local.value().os().map_err(internal)?.0,
             now_ms(),
         )
-        .map_err(internal)?;
+        .map_err(internal)
+    }
+    pub(super) fn begin_independent_group(&mut self) -> ApiResult<()> {
+        // 配对可能被拒绝或取消。保留现有布局，避免重建单人组时丢失手动调整。
+        let fresh = self.independent_group()?;
+        let mut stored =
+            group_store::StoredGroupState::new(self.identity.id(), fresh.wire().clone()).map_err(internal)?;
+        stored
+            .adopt_layout(&self.state.layout().map_err(internal)?)
+            .map_err(internal)?;
+        self.commit(State::verify(stored.state, fresh.roster().anchor()).map_err(internal)?)?;
+        self.displays_changed(self.displays.clone())
+    }
+    pub(crate) fn fresh_after_revocation(&mut self) -> ApiResult<()> {
+        let fresh = self.independent_group()?;
         if self.commit(fresh.clone()).is_err() {
             self.pending_revocation = Some(fresh);
             return Ok(());
