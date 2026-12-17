@@ -3,8 +3,8 @@
 use crate::content::{self, Provider, Snapshot, Translator};
 mod promises;
 use crate::model::{
-    ContentItem, ContentSize, Inventory, ItemId, Medium, NativeFormat, NodeId, REPRESENTATION_BYTES, Representation,
-    RepresentationData, RepresentationId, StandardFormat, Unavailable,
+    ContentItem, ContentSize, FileNode, Inventory, ItemId, Medium, NativeFormat, NodeId, NodeKind, REPRESENTATION_BYTES,
+    Representation, RepresentationData, RepresentationId, StandardFormat, Unavailable,
 };
 use crate::{
     CapturedClipboard, ClipData, ClipSnapshot, ClipboardError, NativeSpec,
@@ -24,7 +24,7 @@ use oink_foundation::content::OfferId;
 use oink_foundation::{DeviceId, clipboard::ClipPlatform};
 use std::{
     collections::{HashMap, HashSet},
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -334,6 +334,10 @@ fn read_current(name: Option<&str>, count: u64, item: usize, ty: &str) -> io::Re
 }
 
 pub(super) fn capture(name: Option<&str>, data: &Path) -> Result<CapturedClipboard, ClipboardError> {
+    capture_with_home(name, data, std::env::home_dir().as_deref())
+}
+
+fn capture_with_home(name: Option<&str>, data: &Path, home: Option<&Path>) -> Result<CapturedClipboard, ClipboardError> {
     let turn = gate::enter();
     autoreleasepool(|_| {
         let pb = board(&turn, name);
@@ -345,7 +349,7 @@ pub(super) fn capture(name: Option<&str>, data: &Path) -> Result<CapturedClipboa
             },
             generation: count,
         };
-        let inventory = inventory_on_board(&pb, id);
+        let mut inventory = inventory_on_board(&pb, id);
         // Do not render a payload merely to learn its size: even NSData.length
         // requires invoking the lazy owner. Unknown sizes forbid whole-offer auto pull.
         let reads: HashMap<_, _> = inventory
@@ -388,9 +392,21 @@ pub(super) fn capture(name: Option<&str>, data: &Path) -> Result<CapturedClipboa
                     as Arc<dyn content::namespace::Namespace>,
             )
         };
+        let screenshot = files.as_ref().and_then(|files| {
+            normalize_wetype_screenshot(&mut inventory, &originals, files.as_ref(), home?)
+                .map(|node| (files.clone(), node))
+        });
+        let files = if screenshot.is_some() { None } else { files };
+        let screenshot_check = check.clone();
         let native = content::clipboard::Clipboard::new(
             inventory,
             Box::new(move |id| {
+                if let Some((files, node)) = &screenshot {
+                    screenshot_check()?;
+                    let reader = files.open(node.id, node.version, 0)?;
+                    screenshot_check()?;
+                    return Ok(reader);
+                }
                 let (item, ty) = reads
                     .get(&id)
                     .ok_or_else(|| content::unavailable(Unavailable::NoSuchItem))?;
@@ -418,6 +434,51 @@ pub(super) fn capture(name: Option<&str>, data: &Path) -> Result<CapturedClipboa
             content: Some(native),
         })
     })
+}
+
+// WeType replaces a copied screenshot with a reference to its temporary PNG.
+// Only normalize its single-file clipboard write. Finder copies and drags keep
+// their file semantics. The existing namespace pins the file's identity.
+fn normalize_wetype_screenshot(
+    inventory: &mut Inventory,
+    originals: &[(NodeId, PathBuf)],
+    files: &dyn content::namespace::Namespace,
+    home: &Path,
+) -> Option<FileNode> {
+    let [(id, path)] = originals else { return None };
+    let [item] = inventory.items.as_mut_slice() else { return None };
+    let [rep] = item.representations.as_mut_slice() else { return None };
+    if !matches!(rep.data, RepresentationData::File(node) if node == *id) {
+        return None;
+    }
+    let cache = home.join("Library/Caches/WeType/dsclp");
+    let stamp = path.file_name()?.to_str()?.strip_prefix("mac_")?.strip_suffix(".png")?;
+    if path.parent()? != cache || stamp.is_empty() || !stamp.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let canonical_cache = home.canonicalize().ok()?.join("Library/Caches/WeType/dsclp");
+    if path.canonicalize().ok()? != canonical_cache.join(path.file_name()?) {
+        return None;
+    }
+    let mut roots = files.roots();
+    let node = roots.pop()?;
+    if node.id != *id || node.kind != NodeKind::File {
+        return None;
+    }
+    let ContentSize::Known(size) = node.size else { return None };
+    if size > REPRESENTATION_BYTES {
+        return None;
+    }
+    let mut header = [0; 8];
+    files.open(node.id, node.version, 0).ok()?.read_exact(&mut header).ok()?;
+    if header != *b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    rep.format = NativeFormat::Mac("public.png".into());
+    rep.standard = Some(StandardFormat::Png);
+    rep.data = RepresentationData::Reader { size: node.size };
+    item.file = None;
+    Some(node)
 }
 
 pub(super) fn file_namespace(

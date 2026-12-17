@@ -24,6 +24,59 @@ fn png() -> Vec<u8> {
     }
     bytes
 }
+
+#[test]
+fn wetype_clipboard_png_is_captured_as_image_and_finder_png_stays_a_file() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = home.path().join("Library/Caches/WeType/dsclp");
+    std::fs::create_dir_all(&cache).unwrap();
+    let png_data = png();
+    let board = crate::macos::test_pasteboard::new();
+    for (path, as_image) in [
+        (cache.join("mac_1797495759000.png"), true),
+        (home.path().join("mac_1797495759000.png"), false),
+    ] {
+        std::fs::write(&path, &png_data).unwrap();
+        board.clearContents();
+        let item = NSPasteboardItem::new();
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str().unwrap()));
+        assert!(item.setString_forType(&url.absoluteString().unwrap(), &NSString::from_str("public.file-url")));
+        assert!(board.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)])));
+        let captured = capture_with_home(Some(&board.name().to_string()), home.path(), Some(home.path())).unwrap();
+        let contents = captured.content.unwrap();
+        let inventory = contents.inventory();
+        let item = &inventory.items[0];
+        let rep = &item.representations[0];
+        if as_image {
+            assert_eq!(rep.format, NativeFormat::Mac("public.png".into()));
+            assert_eq!(rep.standard, Some(StandardFormat::Png));
+            assert!(item.file.is_none() && inventory.roots.is_empty() && contents.namespace().is_none());
+            assert_eq!(content::read_all(&mut contents.open(rep.id).unwrap()).unwrap(), png_data);
+
+            let target = crate::macos::test_pasteboard::new();
+            let spec = NativeSpec {
+                inventory: inventory.clone(),
+                contents: contents.clone(),
+                files: vec![],
+                file_contents: None,
+                sensitivity: captured.snapshot.sensitivity,
+            };
+            write(Some(&target.name().to_string()), &spec, &HashMap::new(), &|| Ok(())).unwrap();
+            let target_item = target.pasteboardItems().unwrap().objectAtIndex(0);
+            let data = target_item.dataForType(&NSString::from_str("public.png")).unwrap();
+            assert_eq!(data.to_vec(), png_data);
+            assert!(target_item.dataForType(&NSString::from_str("public.file-url")).is_none());
+            target.clearContents();
+
+            board.clearContents();
+            assert_eq!(content::reason(&contents.open(rep.id).err().unwrap()), Unavailable::Superseded);
+        } else {
+            assert!(matches!(rep.data, RepresentationData::File(_)));
+            assert_eq!(inventory.roots.len(), 1);
+        }
+    }
+    board.clearContents();
+}
 #[test]
 fn text_conversion_pairs_validate_utf8_and_both_utf16_byte_orders() {
     for name in [
