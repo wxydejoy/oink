@@ -1,7 +1,7 @@
 """Bundle language declarations and OS-owned permission prompt resources."""
 import plistlib
 
-DECLARATIONS = {'CFBundleDevelopmentRegion': 'en', 'CFBundleLocalizations': ['en', 'zh-Hans', 'ja', 'ko']}
+DECLARATIONS = {'CFBundleDevelopmentRegion': 'en', 'CFBundleLocalizations': ['en', 'zh-Hans', 'ja', 'ko', 'pt-BR']}
 STRINGS = {
     'en': {
         'CFBundleName': 'Oink',
@@ -31,6 +31,13 @@ STRINGS = {
         'NSMicrophoneUsageDescription': 'Oink는 다른 기기가 사용하는 동안에만 마이크를 공유합니다.',
         'NSLocalNetworkUsageDescription': 'Oink는 로컬 네트워크에서 기기를 찾아 연결합니다.',
     },
+    'pt-BR': {
+        'CFBundleName': 'Oink',
+        'CFBundleDisplayName': 'Oink',
+        'NSAudioCaptureUsageDescription': 'O Oink compartilha o áudio do sistema com os dispositivos selecionados.',
+        'NSMicrophoneUsageDescription': 'O Oink compartilha seu microfone somente enquanto outro dispositivo o utiliza.',
+        'NSLocalNetworkUsageDescription': 'O Oink descobre e conecta seus dispositivos na rede local.',
+    },
 }
 
 
@@ -51,7 +58,7 @@ def write_localizations(bundle, permissions=False):
 
 def verify_localizations(bundle, info, permissions=False):
     if any(info.get(key) != value for key, value in DECLARATIONS.items()):
-        raise RuntimeError('Mac bundle must declare the en, zh-Hans, ja and ko localizations')
+        raise RuntimeError('Mac bundle must declare the en, zh-Hans, ja, ko and pt-BR localizations')
     for language in STRINGS:
         resource = bundle / 'Contents/Resources' / (language + '.lproj') / 'InfoPlist.strings'
         if not resource.is_file() or plistlib.loads(resource.read_bytes()) != localized_strings(language, permissions):
