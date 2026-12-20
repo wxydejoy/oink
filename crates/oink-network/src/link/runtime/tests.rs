@@ -116,7 +116,12 @@ async fn node() -> (LinkLayer, ConfigPort, ModulePort) {
     node_profile(frames::profile()).await
 }
 async fn node_profile(profile: crate::negotiation::OfferProfile) -> (LinkLayer, ConfigPort, ModulePort) {
-    let identity = Arc::new(Identity::generate());
+    node_with_identity(profile, Arc::new(Identity::generate())).await
+}
+async fn node_with_identity(
+    profile: crate::negotiation::OfferProfile,
+    identity: Arc<Identity>,
+) -> (LinkLayer, ConfigPort, ModulePort) {
     let boot = Boot {
         device_id: identity.id(),
         nonce: rand::random(),
@@ -366,6 +371,71 @@ async fn parallel_reachable_candidates_scenario() {
     for proxy in proxies {
         proxy.abort();
     }
+}
+
+#[test]
+fn fixed_address_rejection_keeps_other_candidates_alive() {
+    watchdog::run(
+        module_path!(),
+        "fixed_address_rejection_keeps_other_candidates_alive",
+        None,
+        fixed_address_rejection_scenario(),
+    );
+}
+async fn fixed_address_rejection_scenario() {
+    // The peer identity has two reachable addresses: one endpoint rejects us
+    // right after TLS because its fixed-address policy disagrees with our
+    // source address, while the delayed endpoint accepts us. Losing the first
+    // candidate at TLS must not cancel the still-pending second candidate.
+    let (a, mut ac, _) = node().await;
+    let identity = Arc::new(Identity::generate());
+    let peer = identity.id();
+    let (rejecting, _, _) = node_with_identity(frames::profile(), identity.clone()).await;
+    let (accepting, mut bc, _) = node_with_identity(frames::profile(), identity.clone()).await;
+    rejecting.set_fixed_address(a.id(), Some("192.0.2.1:47470".parse().unwrap()));
+    crate::link::testing::flush_commands(&rejecting);
+
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = socket.local_addr().unwrap();
+    let target = accepting.local_addr();
+    let proxy = tokio::spawn(async move {
+        let mut client = None;
+        let mut delayed = false;
+        let mut packet = [0u8; 65536];
+        loop {
+            let (size, source) = socket.recv_from(&mut packet).await.unwrap();
+            if source == target {
+                if let Some(client) = client {
+                    socket.send_to(&packet[..size], client).await.unwrap();
+                }
+            } else {
+                client = Some(source);
+                if !delayed {
+                    delayed = true;
+                    sleep(Duration::from_millis(250)).await;
+                }
+                socket.send_to(&packet[..size], target).await.unwrap();
+            }
+        }
+    });
+    a.dial(
+        peer,
+        vec![rejecting.local_addr(), proxy_addr],
+        DialMode::DirectOnly,
+        DialOrigin::Initial,
+    )
+    .unwrap();
+    watchdog::phase("waiting for the accepted candidate after the rejection");
+    let (al, bl) = timeout(Duration::from_secs(3), async {
+        tokio::join!(connected(&mut ac), connected(&mut bc))
+    })
+    .await
+    .expect("pending candidate was cancelled when the rejected candidate passed TLS");
+    assert_eq!(al.peer, peer);
+    assert_eq!(bl.peer, a.id());
+    assert_eq!(a.links().links.len(), 1);
+    tokio::join!(a.stop(), rejecting.stop(), accepting.stop());
+    proxy.abort();
 }
 
 #[tokio::test]

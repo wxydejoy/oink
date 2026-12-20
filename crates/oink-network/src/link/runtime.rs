@@ -73,6 +73,10 @@ struct Dialing {
     peer: DeviceId,
     origin: DialOrigin,
     identity_mismatch: bool,
+    /// At least one candidate completed TLS and is awaiting the peer's
+    /// bootstrap. Remaining candidates stay alive until that confirms the
+    /// peer accepted us (a fixed-address rejection closes right after TLS).
+    accepted: bool,
     addresses: VecDeque<SocketAddr>,
     attempts: Vec<Handshake>,
 }
@@ -723,6 +727,7 @@ impl Network {
                     } else {
                         self.dials.push(Dialing {
                             identity_mismatch: false,
+                            accepted: false,
                             peer,
                             origin,
                             addresses: unique,
@@ -853,7 +858,17 @@ impl Network {
                 self.core.connection_lost(id, Instant::now());
             }
             if physical.outbound {
-                self.core.dial_done(physical.peer, Instant::now());
+                let peer = physical.peer;
+                let live = self.physical.values().any(|p| p.outbound && p.peer == peer);
+                if !live && let Some(dial) = self.dials.iter_mut().find(|dial| dial.peer == peer) {
+                    dial.accepted = false;
+                }
+                let pending = self.dials.iter().any(|dial| {
+                    dial.peer == peer && (!dial.attempts.is_empty() || (!dial.accepted && !dial.addresses.is_empty()))
+                });
+                if !live && !pending {
+                    self.core.dial_done(peer, Instant::now());
+                }
             }
         }
         self.pipes.retain(|p| p.source != uid && p.target != uid);
@@ -1693,10 +1708,14 @@ impl Network {
                     self.remove_physical(uid);
                     return;
                 }
+                let peer = selected.peer_boot.device_id;
                 self.physical.get_mut(&uid).expect("candidate").id = Some(selected.connection);
                 self.connections.insert(selected.connection, uid);
                 self.core
                     .authenticated(selected.peer_boot, selected.connection, Instant::now());
+                // Bootstrap accepted this connection. Other candidate dials for
+                // the same peer are no longer needed.
+                self.settle_peer_dial(peer);
             }
             return;
         }
@@ -2109,7 +2128,6 @@ impl Network {
         let mut active: usize = self.dials.iter().map(|d| d.attempts.len()).sum();
         while index < self.dials.len() {
             let mut dial = self.dials.remove(index);
-            let mut winner = false;
             let mut candidate = 0;
             while candidate < dial.attempts.len() {
                 let attempt = &mut dial.attempts[candidate];
@@ -2139,8 +2157,7 @@ impl Network {
                                 );
                             }
                             if accepted {
-                                winner = true;
-                                break;
+                                dial.accepted = true;
                             }
                         }
                         Err(error) => {
@@ -2153,14 +2170,16 @@ impl Network {
                     candidate += 1;
                 }
             }
-            if winner {
-                // TLS validated the expected device identity. Cancel this peer's
-                // other candidates immediately; the existing smaller-ID arbiter
-                // still selects/installs across any simultaneous reverse dial.
-                active -= dial.attempts.len();
-                continue;
-            }
             if dial.attempts.is_empty() {
+                // A TLS-approved candidate waits for the peer's bootstrap before
+                // the remaining candidates are cancelled. The peer may still
+                // reject it right after TLS (for example its fixed-address
+                // policy), and then another candidate must be able to win.
+                if dial.accepted {
+                    self.dials.insert(index, dial);
+                    index += 1;
+                    continue;
+                }
                 if dial.addresses.is_empty() {
                     if dial.identity_mismatch {
                         self.core.dial_identity_mismatch(dial.peer, now);
@@ -2207,6 +2226,12 @@ impl Network {
             index += 1;
         }
         progress
+    }
+    fn settle_peer_dial(&mut self, peer: DeviceId) {
+        if let Some(dial) = self.dials.iter_mut().find(|dial| dial.peer == peer) {
+            dial.attempts.clear();
+            dial.addresses.clear();
+        }
     }
     fn allows_remote_address(&self, peer: DeviceId, address: SocketAddr) -> bool {
         // An inbound connection uses an ephemeral source port. The configured
